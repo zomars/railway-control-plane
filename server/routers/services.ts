@@ -5,14 +5,60 @@ import { TRPCError } from "@trpc/server"
 
 export const servicesRouter = router({
   list: publicProcedure.query(async ({ ctx }) => {
-    return ctx.prisma.serviceRegistry.findMany({
+    const services = await ctx.prisma.serviceRegistry.findMany({
       orderBy: { name: "asc" },
+    })
+
+    // Pull live data from Railway to avoid duplicating state in Postgres
+    const railwayServices = await ctx.railway.syncAllServices()
+    const railwayMap = new Map(railwayServices.map((svc) => [svc.id, svc]))
+    const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
+    const controlPlaneProjectId = process.env.RAILWAY_PROJECT_ID
+
+    return services.map((service) => {
+      const remote = service.railwayServiceId ? railwayMap.get(service.railwayServiceId) : undefined
+      const latestDeployment = remote?.deployments.edges[0]?.node
+      const lastDeploymentStatus = latestDeployment?.status ?? null
+      const lastDeploymentUpdatedAt = latestDeployment?.updatedAt ?? latestDeployment?.createdAt ?? null
+      const lastDeploymentUrl = latestDeployment?.url ?? null
+      const lastDeploymentEnv = latestDeployment?.environmentId ?? null
+
+      const isControlPlane =
+        !!controlPlaneServiceId && service.railwayServiceId === controlPlaneServiceId
+
+      const projectContext =
+        remote?.projectId && controlPlaneProjectId
+          ? remote.projectId === controlPlaneProjectId
+            ? "Same Project (Local)"
+            : "External (Remote)"
+          : null
+
+      return {
+        id: service.id,
+        name: service.name,
+        image: service.image,
+        port: service.port,
+        envVars: service.envVars,
+        type: service.type,
+        railwayServiceId: service.railwayServiceId,
+        railwayEnvId: service.railwayEnvId,
+        status: service.status,
+        networkingType: service.networkingType,
+        isControlPlane,
+        lastDeploymentStatus,
+        lastDeploymentUpdatedAt,
+        lastDeploymentUrl,
+        lastDeploymentEnv,
+        remoteCreatedAt: remote?.createdAt ?? null,
+        remoteUpdatedAt: remote?.updatedAt ?? null,
+        projectContext,
+      }
     })
   }),
 
   create: publicProcedure
     .input(z.object({
-        name: z.string(),
+        serviceLabel: z.string(),
         image: z.string(),
         port: z.number().default(80),
         envVars: z.string().optional(),
@@ -32,7 +78,7 @@ export const servicesRouter = router({
 
         return ctx.prisma.serviceRegistry.create({
             data: {
-                name: input.name,
+                name: input.serviceLabel,
                 image: input.image,
                 port: input.port,
                 envVars: envVarsJson,
@@ -102,26 +148,26 @@ export const servicesRouter = router({
         })
       }
 
-      // Handle orphans
+      // Handle orphans by hard-deleting services no longer present in Railway
+      const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
       const activeRailwayServiceIds = railwayServices.map((s) => s.id)
-      
-      await ctx.prisma.serviceRegistry.updateMany({
+
+      // Ensure we never delete the control plane service even if it fails to appear in the listing
+      if (controlPlaneServiceId && !activeRailwayServiceIds.includes(controlPlaneServiceId)) {
+        activeRailwayServiceIds.push(controlPlaneServiceId)
+      }
+
+      const orphanedDeleted = await ctx.prisma.serviceRegistry.deleteMany({
         where: {
           railwayServiceId: {
             notIn: activeRailwayServiceIds,
-            not: null, // Only mark as ORPHANED if it was previously linked to Railway
+            not: null, // Only remove records that were previously linked to Railway
           },
-          status: {
-            not: ServiceStatus.ORPHANED,
-          },
-        },
-        data: {
-          status: ServiceStatus.ORPHANED,
         },
       })
 
-      console.log("[v0] Sync completed")
-      return { synced: railwayServices.length }
+      console.log(`[v0] Sync completed; removed ${orphanedDeleted.count} orphaned services`)
+      return { synced: railwayServices.length, removed: orphanedDeleted.count }
     } catch (error) {
       console.error("[v0] Sync failed FATALLY:", error)
       throw new TRPCError({
@@ -172,8 +218,31 @@ export const servicesRouter = router({
            throw new Error("Project ID is required for provisioning")
         }
 
-        // 1. Create Service
-        const railwayServiceId = await ctx.railway.createService(service.name)
+        let railwayServiceId: string
+
+        // 1. Reuse existing Railway service if present (avoid name collision)
+        const existing = await ctx.railway.findServiceByName(service.name)
+        if (existing) {
+          console.log("[v0] Found existing Railway service, reusing:", existing.id)
+          railwayServiceId = existing.id
+          
+          // If service exists but image is provided, ensure it's connected
+          if (service.image) {
+            try {
+              await ctx.railway.connectImageSource(railwayServiceId, service.image, service.railwayEnvId)
+            } catch (error) {
+              console.warn("[v0] Could not connect image to existing service, will try during deploy:", error)
+            }
+          }
+        } else {
+          // Create service without source first, then connect image if provided
+          railwayServiceId = await ctx.railway.createService(
+            service.name, 
+            projectId, 
+            service.image || undefined,
+            service.railwayEnvId
+          )
+        }
 
         // 2. Upsert Variables
         if (service.envVars && typeof service.envVars === 'object') {
@@ -182,9 +251,9 @@ export const servicesRouter = router({
            await ctx.railway.upsertVariables(railwayServiceId, service.railwayEnvId, variables)
         }
 
-        // 3. Deploy
+        // 3. Deploy (only if image is provided and service was created without source)
         if (service.image) {
-            await ctx.railway.deployService(railwayServiceId, service.image)
+            await ctx.railway.deployService(railwayServiceId, service.image, service.railwayEnvId)
         } else {
             console.warn("[v0] No image specified for provisioning, skipping deploy trigger")
         }
@@ -256,7 +325,7 @@ export const servicesRouter = router({
     if (!service) {
       throw new TRPCError({ code: "NOT_FOUND", message: "Service not found" })
     }
-    
+
     if (!service.railwayServiceId) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Service not provisioned yet" })
     }
@@ -272,10 +341,12 @@ export const servicesRouter = router({
       })
     }
 
-    // Get current deployment
-    const status = await ctx.railway.getServiceStatus(service.railwayServiceId)
+    const deploymentId =
+      service.lastDeploymentId ??
+      (await ctx.railway.getServiceStatus(service.railwayServiceId))?.id ??
+      null
 
-    if (!status) {
+    if (!deploymentId) {
       throw new TRPCError({ code: "NOT_FOUND", message: "No active deployment found" })
     }
 
@@ -290,7 +361,15 @@ export const servicesRouter = router({
 
     // Call Railway API
     try {
-      await ctx.railway.stopService(service.railwayServiceId, status.id)
+      await ctx.railway.stopService(service.railwayServiceId, deploymentId)
+      await ctx.prisma.serviceRegistry.update({
+        where: { id: input.id },
+        data: {
+          status: ServiceStatus.STOPPED,
+          isLocked: false,
+          lastDeploymentId: null,
+        },
+      })
     } catch (error) {
       await ctx.prisma.serviceRegistry.update({
         where: { id: input.id },
@@ -301,6 +380,111 @@ export const servicesRouter = router({
       })
       throw error
     }
+
+    return { success: true }
+  }),
+
+  remove: publicProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    const service = await ctx.prisma.serviceRegistry.findUnique({
+      where: { id: input.id },
+    })
+
+    if (!service) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Service not found" })
+    }
+
+    if (!service.railwayServiceId) {
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Service not provisioned yet" })
+    }
+
+    if (service.isLocked) {
+      throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
+    }
+
+    if (service.status !== ServiceStatus.ACTIVE && service.status !== ServiceStatus.BOOTING) {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: `Cannot remove deployment in ${service.status} state`,
+      })
+    }
+
+    const deploymentId =
+      service.lastDeploymentId ??
+      (await ctx.railway.getServiceStatus(service.railwayServiceId))?.id ??
+      null
+
+    if (!deploymentId) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "No active deployment found" })
+    }
+
+    await ctx.prisma.serviceRegistry.update({
+      where: { id: input.id },
+      data: {
+        isLocked: true,
+      },
+    })
+
+    try {
+      await ctx.railway.removeDeployment(service.railwayServiceId, deploymentId)
+      await ctx.prisma.serviceRegistry.update({
+        where: { id: input.id },
+        data: {
+          status: ServiceStatus.STOPPED,
+          isLocked: false,
+          lastDeploymentId: null,
+        },
+      })
+    } catch (error) {
+      await ctx.prisma.serviceRegistry.update({
+        where: { id: input.id },
+        data: {
+          status: ServiceStatus.ERROR,
+          isLocked: false,
+        },
+      })
+      throw error
+    }
+
+    return { success: true }
+  }),
+
+  delete: publicProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    const service = await ctx.prisma.serviceRegistry.findUnique({
+      where: { id: input.id },
+    })
+
+    if (!service) {
+      throw new TRPCError({ code: "NOT_FOUND", message: "Service not found" })
+    }
+
+    // Prevent deleting the control plane service
+    const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
+    if (service.railwayServiceId && service.railwayServiceId === controlPlaneServiceId) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Cannot delete the control plane service",
+      })
+    }
+
+    if (service.isLocked) {
+      throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
+    }
+
+    // If service is provisioned in Railway, delete it there first
+    if (service.railwayServiceId) {
+      try {
+        await ctx.railway.deleteService(service.railwayServiceId)
+      } catch (error) {
+        // If Railway deletion fails, we still want to delete from DB
+        // Log the error but continue with DB deletion
+        console.error(`[v0] Failed to delete service from Railway, continuing with DB deletion:`, error)
+      }
+    }
+
+    // Delete from database
+    await ctx.prisma.serviceRegistry.delete({
+      where: { id: input.id },
+    })
 
     return { success: true }
   }),
