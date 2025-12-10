@@ -7,13 +7,13 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum ServiceState {
+enum ServiceStatus {
   STOPPED
   BOOTING
   ACTIVE
   STOPPING
   ERROR
-  UNKNOWN
+  ORPHANED
 }
 
 enum NetworkingType {
@@ -22,18 +22,30 @@ enum NetworkingType {
 }
 
 model ServiceRegistry {
-  id                String         @id @default(cuid())
-  railwayServiceId  String         @unique
-  name              String
-  state             ServiceState   @default(UNKNOWN)
-  targetImage       String?
-  networkingType    NetworkingType @default(PUBLIC_INTERNET)
-  isLocked          Boolean        @default(false)
-  lastSyncedAt      DateTime       @default(now())
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  id               String         @id @default(uuid())
+  name             String
+  
+  // Railway Configuration
+  railwayServiceId String         @unique
+  railwayProjectId String?
+  railwayEnvId     String
+  
+  // Locking & Versioning
+  targetImage      String?
+  isLocked         Boolean        @default(false)
+  
+  // Networking Strategy
+  networkingType   NetworkingType @default(PRIVATE_MESH)
+  
+  // State Tracking
+  status           ServiceStatus  @default(STOPPED)
+  lastDeploymentId String?
+  
+  lastSyncedAt     DateTime       @default(now())
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
-  @@index([state])
+  @@index([status])
   @@index([railwayServiceId])
   @@map("service_registry")
 }
