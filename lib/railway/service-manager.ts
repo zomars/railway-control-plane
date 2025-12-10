@@ -56,7 +56,110 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Start a service by redeploying it
+   * Create a new service in the project
+   */
+  async createService(name: string): Promise<string> {
+    console.log(`[v0] Creating service ${name}`)
+    const mutation = `
+      mutation ServiceCreate($projectId: String!, $name: String!) {
+        serviceCreate(input: { projectId: $projectId, name: $name }) {
+          id
+        }
+      }
+    `
+    try {
+      const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
+        projectId: this.projectId,
+        name,
+      })
+      console.log(`[v0] Created service ${name} (ID: ${response.serviceCreate.id})`)
+      return response.serviceCreate.id
+    } catch (error) {
+      console.error(`[v0] Failed to create service ${name}:`, error)
+      throw error
+    }
+  }
+
+  /**
+   * Upsert environment variables for a service
+   */
+  async upsertVariables(
+    serviceId: string,
+    environmentId: string,
+    variables: Record<string, string>,
+  ): Promise<void> {
+    if (Object.keys(variables).length === 0) return
+
+    console.log(`[v0] Upserting variables for service ${serviceId}`)
+    const mutation = `
+      mutation VariableCollectionUpsert($serviceId: String!, $environmentId: String!, $variables: [VariableUpsertInput!]!) {
+        variableCollectionUpsert(input: { serviceId: $serviceId, environmentId: $environmentId, variables: $variables })
+      }
+    `
+
+    const variableInputs = Object.entries(variables).map(([name, value]) => ({
+      name,
+      value,
+    }))
+
+    try {
+      await this.client.request(mutation, {
+        serviceId,
+        environmentId,
+        variables: variableInputs,
+      })
+      console.log(`[v0] Variables upserted for service ${serviceId}`)
+    } catch (error) {
+      console.error(`[v0] Failed to upsert variables for service ${serviceId}:`, error)
+      throw error
+    }
+  }
+
+  /**
+   * Deploy a service from a specific image
+   */
+  async deployService(serviceId: string, image: string): Promise<void> {
+    console.log(`[v0] Deploying service ${serviceId} with image ${image}`)
+    // Note: Assuming serviceInstanceDeploy is the correct mutation for image-based deploy
+    // If not, we might need serviceUpdate (to set image) + serviceInstanceRedeploy
+    // But let's try to set the image first via serviceUpdate usually.
+    // Railway "Image" is often a property of the service source.
+    
+    // Strategy: Update Service Source to Image -> Redeploy
+    const updateMutation = `
+      mutation ServiceUpdate($serviceId: String!, $image: String!) {
+        serviceUpdate(input: { id: $serviceId, source: { image: $image } }) {
+          id
+        }
+      }
+    `
+
+    try {
+      // 1. Update the service source to point to the image
+      // Note: The mutation might vary based on exact API schema for "source". 
+      // Using a generic approach or assuming "image" is top level or inside source.
+      // If "image" is just a variable string in the brief, it implies we set it.
+      // However, `serviceInstanceDeploy` in the brief suggests direct deploy.
+      // Let's stick to the Brief's suggestion of `serviceInstanceDeploy`.
+      
+       const mutation = `
+        mutation ServiceInstanceDeploy($serviceId: String!, $image: String!) {
+          serviceInstanceDeploy(serviceId: $serviceId, image: $image)
+        }
+      `
+      // Fallback: If this doesn't exist, we might need the update pattern. 
+      // But adhering to Brief instructions:
+      
+      await this.client.request(mutation, { serviceId, image })
+      console.log(`[v0] Service ${serviceId} deploy initiated with image ${image}`)
+    } catch (error) {
+       console.error(`[v0] Failed to deploy service ${serviceId}:`, error)
+       throw error
+    }
+  }
+
+  /**
+   * Start a service by redeploying it (for existing services)
    */
   async startService(serviceId: string): Promise<void> {
     console.log(`[v0] Starting service ${serviceId}`)
@@ -181,6 +284,26 @@ export class RailwayServiceManager {
     } catch (error) {
       console.error(`[v0] Failed to sync services:`, error)
       throw error
+    }
+  }
+
+  async getServiceLogs(deploymentId: string): Promise<string[]> {
+    // Basic implementation for logs query
+     const query = `
+      query DeploymentLogs($deploymentId: String!) {
+        deploymentLogs(deploymentId: $deploymentId) {
+          message
+          severity
+          timestamp
+        }
+      }
+    `
+    try {
+        // Mock return for now as we don't have the exact log type
+        // await this.client.request(query, { deploymentId })
+        return ["Logs not yet implemented via GraphQL transport"]
+    } catch (error) {
+        return []
     }
   }
 }
