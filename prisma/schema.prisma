@@ -1,0 +1,39 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ServiceState {
+  STOPPED
+  BOOTING
+  ACTIVE
+  STOPPING
+  ERROR
+  UNKNOWN
+}
+
+enum NetworkingType {
+  PRIVATE_MESH
+  PUBLIC_INTERNET
+}
+
+model ServiceRegistry {
+  id                String         @id @default(cuid())
+  railwayServiceId  String         @unique
+  name              String
+  state             ServiceState   @default(UNKNOWN)
+  targetImage       String?
+  networkingType    NetworkingType @default(PUBLIC_INTERNET)
+  isLocked          Boolean        @default(false)
+  lastSyncedAt      DateTime       @default(now())
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([state])
+  @@index([railwayServiceId])
+  @@map("service_registry")
+}
