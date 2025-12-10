@@ -10,11 +10,18 @@ interface DeploymentStatus {
 interface ServiceInfo {
   id: string
   name: string
+  projectId?: string
+  createdAt?: string
+  updatedAt?: string
   deployments: {
     edges: Array<{
       node: {
         id: string
         status: string
+        createdAt?: string
+        updatedAt?: string
+        url?: string | null
+        environmentId?: string
       }
     }>
   }
@@ -58,7 +65,7 @@ export class RailwayServiceManager {
   /**
    * Create a new service in the project
    */
-  async createService(name: string): Promise<string> {
+  async createService(name: string, projectId = this.projectId): Promise<string> {
     console.log(`[v0] Creating service ${name}`)
     const mutation = `
       mutation ServiceCreate($projectId: String!, $name: String!) {
@@ -69,7 +76,7 @@ export class RailwayServiceManager {
     `
     try {
       const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
-        projectId: this.projectId,
+        projectId,
         name,
       })
       console.log(`[v0] Created service ${name} (ID: ${response.serviceCreate.id})`)
@@ -120,41 +127,18 @@ export class RailwayServiceManager {
    */
   async deployService(serviceId: string, image: string): Promise<void> {
     console.log(`[v0] Deploying service ${serviceId} with image ${image}`)
-    // Note: Assuming serviceInstanceDeploy is the correct mutation for image-based deploy
-    // If not, we might need serviceUpdate (to set image) + serviceInstanceRedeploy
-    // But let's try to set the image first via serviceUpdate usually.
-    // Railway "Image" is often a property of the service source.
-    
-    // Strategy: Update Service Source to Image -> Redeploy
-    const updateMutation = `
-      mutation ServiceUpdate($serviceId: String!, $image: String!) {
-        serviceUpdate(input: { id: $serviceId, source: { image: $image } }) {
-          id
-        }
+    const mutation = `
+      mutation ServiceInstanceDeploy($serviceId: String!, $image: String!) {
+        serviceInstanceDeploy(serviceId: $serviceId, image: $image)
       }
     `
 
     try {
-      // 1. Update the service source to point to the image
-      // Note: The mutation might vary based on exact API schema for "source". 
-      // Using a generic approach or assuming "image" is top level or inside source.
-      // If "image" is just a variable string in the brief, it implies we set it.
-      // However, `serviceInstanceDeploy` in the brief suggests direct deploy.
-      // Let's stick to the Brief's suggestion of `serviceInstanceDeploy`.
-      
-       const mutation = `
-        mutation ServiceInstanceDeploy($serviceId: String!, $image: String!) {
-          serviceInstanceDeploy(serviceId: $serviceId, image: $image)
-        }
-      `
-      // Fallback: If this doesn't exist, we might need the update pattern. 
-      // But adhering to Brief instructions:
-      
       await this.client.request(mutation, { serviceId, image })
       console.log(`[v0] Service ${serviceId} deploy initiated with image ${image}`)
     } catch (error) {
-       console.error(`[v0] Failed to deploy service ${serviceId}:`, error)
-       throw error
+      console.error(`[v0] Failed to deploy service ${serviceId}:`, error)
+      throw error
     }
   }
 
@@ -199,6 +183,28 @@ export class RailwayServiceManager {
       console.log(`[v0] Service ${serviceId} stopped successfully`)
     } catch (error) {
       console.error(`[v0] Failed to stop service ${serviceId}:`, error)
+      throw error
+    }
+  }
+
+  /**
+   * Remove an active deployment but keep the service shell
+   */
+  async removeDeployment(serviceId: string, deploymentId: string): Promise<void> {
+    console.log(`[v0] Removing deployment ${deploymentId} for service ${serviceId}`)
+    this.preventSuicide(serviceId, "remove")
+
+    const mutation = `
+      mutation DeploymentRemove($id: String!) {
+        deploymentRemove(id: $id)
+      }
+    `
+
+    try {
+      await this.client.request(mutation, { id: deploymentId })
+      console.log(`[v0] Deployment ${deploymentId} removed`)
+    } catch (error) {
+      console.error(`[v0] Failed to remove deployment ${deploymentId}:`, error)
       throw error
     }
   }
@@ -256,11 +262,18 @@ export class RailwayServiceManager {
               node {
                 id
                 name
+                projectId
+                createdAt
+                updatedAt
                 deployments(first: 1) {
                   edges {
                     node {
                       id
                       status
+                      createdAt
+                      updatedAt
+                      url
+                      environmentId
                     }
                   }
                 }
@@ -285,6 +298,15 @@ export class RailwayServiceManager {
       console.error(`[v0] Failed to sync services:`, error)
       throw error
     }
+  }
+
+  /**
+   * Find a service by name in the current project
+   */
+  async findServiceByName(name: string): Promise<ServiceInfo | null> {
+    const services = await this.syncAllServices()
+    const match = services.find((svc) => svc.name === name)
+    return match ?? null
   }
 
   async getServiceLogs(deploymentId: string): Promise<string[]> {
