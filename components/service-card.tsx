@@ -22,7 +22,7 @@ const statusColors: Record<ServiceStatus, string> = {
   BOOTING: "bg-chart-4 text-black",
   ACTIVE: "bg-chart-1 text-white",
   STOPPING: "bg-chart-5 text-white",
-  ERROR: "bg-destructive text-destructive-foreground",
+  ERROR: "bg-destructive text-white",
   ORPHANED: "bg-yellow-500 text-white",
 }
 
