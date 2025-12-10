@@ -22,26 +22,26 @@ A production-grade control plane for managing Railway services with finite state
 ## Setup
 
 1. Install dependencies:
-\`\`\`bash
+```bash
 npm install
-\`\`\`
+```
 
 2. Set up environment variables:
-\`\`\`bash
+```bash
 cp .env.example .env
-\`\`\`
+```
 
 Fill in your Railway credentials.
 
 3. Initialize database:
-\`\`\`bash
+```bash
 npx prisma migrate dev --name init
-\`\`\`
+```
 
 4. Run development server:
-\`\`\`bash
+```bash
 npm run dev
-\`\`\`
+```
 
 5. Sync services from Railway:
 Click the "Sync Services" button in the UI.
@@ -58,7 +58,7 @@ Click the "Sync Services" button in the UI.
 
 ### Finite State Machine
 
-\`\`\`
+```
 STOPPED → BOOTING → ACTIVE
    ↑         ↓        ↓
    └────── ERROR ←────┘
@@ -66,7 +66,7 @@ STOPPED → BOOTING → ACTIVE
          STOPPING
             ↓
          STOPPED
-\`\`\`
+```
 
 ### Suicide Prevention
 
