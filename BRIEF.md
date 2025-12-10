@@ -127,7 +127,7 @@ To ensure the DB does not drift from reality, implement a `syncWithRailway()` me
 
 ### C. Networking & Connectivity
 
--   If **PRIVATE_MESH**: Construct URLs using the internal DNS: `http://${serviceName}.railway.internal:${port}`.
+-   If **PRIVATE_MESH**: Construct URLs using the internal DNS: `http://${serviceLabel}.railway.internal:${port}`.
 -   If **PUBLIC_INTERNET**: Use the public domain.
 
 ### D. Webhook Ingestion
