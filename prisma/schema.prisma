@@ -50,7 +50,7 @@ model ServiceRegistry {
   
   // Networking Strategy
   networkingType   NetworkingType @default(PRIVATE_MESH)
-  
+
   // State Tracking
   status           ServiceStatus  @default(STOPPED)
   lastDeploymentId String?
