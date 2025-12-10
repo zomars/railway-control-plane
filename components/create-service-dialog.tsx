@@ -134,7 +134,8 @@ export function CreateServiceDialog() {
                     />
                   </FormControl>
                   <FormDescription>
-                    Full image references work (e.g. ghcr.io/org/app:tag or nginx:latest).
+                    Full image references work (e.g. ghcr.io/org/app:tag or nginx:latest). 
+                    Ensure the image exists in the registry and is publicly accessible, or configure registry credentials in Railway.
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

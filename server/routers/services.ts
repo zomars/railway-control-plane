@@ -3,6 +3,32 @@ import { router, publicProcedure } from "../trpc"
 import { ServiceStatus, NetworkingType, ServiceType } from "@prisma/client"
 import { TRPCError } from "@trpc/server"
 
+/**
+ * Get protected service IDs from environment variables
+ * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated) and RAILWAY_SERVICE_ID (single, for backward compatibility)
+ */
+function getProtectedServiceIds(): Set<string> {
+  const ids = new Set<string>()
+
+  // Check for comma-separated list of protected service IDs
+  const protectedIdsEnv = process.env.RAILWAY_PROTECTED_SERVICE_IDS
+  if (protectedIdsEnv) {
+    protectedIdsEnv
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0)
+      .forEach((id) => ids.add(id))
+  }
+
+  // Also include RAILWAY_SERVICE_ID for backward compatibility
+  const serviceId = process.env.RAILWAY_SERVICE_ID
+  if (serviceId) {
+    ids.add(serviceId.trim())
+  }
+
+  return ids
+}
+
 export const servicesRouter = router({
   list: publicProcedure.query(async ({ ctx }) => {
     const services = await ctx.prisma.serviceRegistry.findMany({
@@ -12,7 +38,7 @@ export const servicesRouter = router({
     // Pull live data from Railway to avoid duplicating state in Postgres
     const railwayServices = await ctx.railway.syncAllServices()
     const railwayMap = new Map(railwayServices.map((svc) => [svc.id, svc]))
-    const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
+    const protectedServiceIds = getProtectedServiceIds()
     const controlPlaneProjectId = process.env.RAILWAY_PROJECT_ID
 
     return services.map((service) => {
@@ -24,7 +50,11 @@ export const servicesRouter = router({
       const lastDeploymentEnv = latestDeployment?.environmentId ?? null
 
       const isControlPlane =
-        !!controlPlaneServiceId && service.railwayServiceId === controlPlaneServiceId
+        !!service.railwayServiceId && protectedServiceIds.has(service.railwayServiceId)
+
+      const isProtected =
+        (!!service.railwayServiceId && protectedServiceIds.has(service.railwayServiceId)) ||
+        protectedServiceIds.has(service.id)
 
       const projectContext =
         remote?.projectId && controlPlaneProjectId
@@ -45,6 +75,7 @@ export const servicesRouter = router({
         status: service.status,
         networkingType: service.networkingType,
         isControlPlane,
+        isProtected,
         lastDeploymentStatus,
         lastDeploymentUpdatedAt,
         lastDeploymentUrl,
@@ -149,13 +180,15 @@ export const servicesRouter = router({
       }
 
       // Handle orphans by hard-deleting services no longer present in Railway
-      const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
+      const protectedServiceIds = getProtectedServiceIds()
       const activeRailwayServiceIds = railwayServices.map((s) => s.id)
 
-      // Ensure we never delete the control plane service even if it fails to appear in the listing
-      if (controlPlaneServiceId && !activeRailwayServiceIds.includes(controlPlaneServiceId)) {
-        activeRailwayServiceIds.push(controlPlaneServiceId)
-      }
+      // Ensure we never delete protected services even if they fail to appear in the listing
+      protectedServiceIds.forEach((protectedId) => {
+        if (!activeRailwayServiceIds.includes(protectedId)) {
+          activeRailwayServiceIds.push(protectedId)
+        }
+      })
 
       const orphanedDeleted = await ctx.prisma.serviceRegistry.deleteMany({
         where: {
@@ -230,8 +263,11 @@ export const servicesRouter = router({
           if (service.image) {
             try {
               await ctx.railway.connectImageSource(railwayServiceId, service.image, service.railwayEnvId)
-            } catch (error) {
+            } catch (error: any) {
+              // If image connection fails, we should still try during deploy
+              // but log the error so it's visible
               console.warn("[v0] Could not connect image to existing service, will try during deploy:", error)
+              // Don't throw here - let deployService handle it with better error messages
             }
           }
         } else {
@@ -457,17 +493,19 @@ export const servicesRouter = router({
       throw new TRPCError({ code: "NOT_FOUND", message: "Service not found" })
     }
 
-    // Prevent deleting the control plane service
-    const controlPlaneServiceId = process.env.RAILWAY_SERVICE_ID
-    if (service.railwayServiceId && service.railwayServiceId === controlPlaneServiceId) {
+    // Prevent deleting protected services
+    const protectedServiceIds = getProtectedServiceIds()
+    if (service.railwayServiceId && protectedServiceIds.has(service.railwayServiceId)) {
       throw new TRPCError({
         code: "FORBIDDEN",
-        message: "Cannot delete the control plane service",
+        message: "Cannot delete a protected service",
       })
     }
 
+    // Allow deletion even if locked - deletion is a cleanup operation
+    // If service is locked, log a warning but proceed
     if (service.isLocked) {
-      throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
+      console.warn(`[v0] Deleting locked service ${service.id} (${service.name}) - this may indicate a stuck operation`)
     }
 
     // If service is provisioned in Railway, delete it there first

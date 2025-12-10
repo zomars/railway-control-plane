@@ -22,6 +22,7 @@ interface ServiceCardProps {
     railwayServiceId: string | null
     image?: string | null
     isControlPlane?: boolean
+    isProtected?: boolean
     lastDeploymentStatus?: string | null
     lastDeploymentUpdatedAt?: string | null
     lastDeploymentUrl?: string | null
@@ -111,8 +112,9 @@ export function ServiceCard({ service }: ServiceCardProps) {
     service.status === "COMPLETED" ||
     service.status === "ORPHANED"
   
-  const canStop = service.status === "ACTIVE"
-  const canRemove = (service.status === "ACTIVE" || service.status === "BOOTING") && !!service.railwayServiceId
+  const isProtected = service.isProtected ?? false
+  const canStop = service.status === "ACTIVE" && !isProtected
+  const canRemove = (service.status === "ACTIVE" || service.status === "BOOTING") && !!service.railwayServiceId && !isProtected
   const canDelete = !service.isControlPlane && !service.isLocked
   
   const isProvisioning = service.status === "PROVISIONING"
@@ -234,34 +236,46 @@ export function ServiceCard({ service }: ServiceCardProps) {
               </Button>
            )}
 
-           {canStop && (
-              <Button
-                onClick={handleStop}
-                disabled={isBusy}
-                size="sm"
+           {isProtected ? (
+              <Badge
                 variant="outline"
-                className="border-red-900/30 text-red-400 hover:bg-red-950/30 hover:text-red-300 h-9"
+                className="border-yellow-500/30 text-yellow-400 bg-yellow-500/10 h-9 px-3 flex items-center gap-1.5"
               >
-                <Square className="h-4 w-4 mr-2 fill-current" />
-                Stop
-              </Button>
-           )}
+                <Shield className="h-4 w-4" />
+                Protected
+              </Badge>
+           ) : (
+             <>
+               {canStop && (
+                  <Button
+                    onClick={handleStop}
+                    disabled={isBusy}
+                    size="sm"
+                    variant="outline"
+                    className="border-red-900/30 text-red-400 hover:bg-red-950/30 hover:text-red-300 h-9"
+                  >
+                    <Square className="h-4 w-4 mr-2 fill-current" />
+                    Stop
+                  </Button>
+               )}
 
-           {canRemove && (
-              <Button
-                onClick={handleRemove}
-                disabled={isBusy}
-                size="sm"
-                variant="ghost"
-                className="text-zinc-300 hover:text-white hover:bg-white/10 h-9"
-              >
-                {removeMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <Trash2 className="h-4 w-4 mr-2" />
-                )}
-                Remove Deploy
-              </Button>
+               {canRemove && (
+                  <Button
+                    onClick={handleRemove}
+                    disabled={isBusy}
+                    size="sm"
+                    variant="ghost"
+                    className="text-zinc-300 hover:text-white hover:bg-white/10 h-9"
+                  >
+                    {removeMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4 mr-2" />
+                    )}
+                    Remove Deploy
+                  </Button>
+               )}
+             </>
            )}
 
            {canDelete && (

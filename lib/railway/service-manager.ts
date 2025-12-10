@@ -30,34 +30,62 @@ interface ServiceInfo {
 export class RailwayServiceManager {
   private client: GraphQLClient
   private projectId: string
-  private controlPlaneServiceId: string
+  private protectedServiceIds: Set<string>
 
   constructor() {
     this.client = createRailwayClient()
 
     const projectId = process.env.RAILWAY_PROJECT_ID
-    const serviceId = process.env.RAILWAY_SERVICE_ID
+    const protectedIds = this.getProtectedServiceIds()
 
     if (!projectId) {
       throw new Error("RAILWAY_PROJECT_ID environment variable is required")
     }
 
-    if (!serviceId) {
-      throw new Error("RAILWAY_SERVICE_ID environment variable is required (for suicide prevention)")
+    if (protectedIds.size === 0) {
+      throw new Error(
+        "RAILWAY_PROTECTED_SERVICE_IDS or RAILWAY_SERVICE_ID environment variable is required (for suicide prevention)",
+      )
     }
 
     this.projectId = projectId
-    this.controlPlaneServiceId = serviceId
+    this.protectedServiceIds = protectedIds
   }
 
   /**
-   * SUICIDE PREVENTION: Check if target service is the control plane itself
+   * Get protected service IDs from environment variables
+   * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated) and RAILWAY_SERVICE_ID (single, for backward compatibility)
+   */
+  private getProtectedServiceIds(): Set<string> {
+    const ids = new Set<string>()
+
+    // Check for comma-separated list of protected service IDs
+    const protectedIdsEnv = process.env.RAILWAY_PROTECTED_SERVICE_IDS
+    if (protectedIdsEnv) {
+      protectedIdsEnv
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0)
+        .forEach((id) => ids.add(id))
+    }
+
+    // Also include RAILWAY_SERVICE_ID for backward compatibility
+    const serviceId = process.env.RAILWAY_SERVICE_ID
+    if (serviceId) {
+      ids.add(serviceId.trim())
+    }
+
+    return ids
+  }
+
+  /**
+   * SUICIDE PREVENTION: Check if target service is in the protected services list
    */
   private preventSuicide(serviceId: string, operation: string): void {
-    if (serviceId === this.controlPlaneServiceId) {
+    if (this.protectedServiceIds.has(serviceId)) {
       throw new Error(
-        `SUICIDE PREVENTION: Cannot ${operation} the control plane service (${serviceId}). ` +
-          `This would kill the management system itself.`,
+        `SUICIDE PREVENTION: Cannot ${operation} protected service (${serviceId}). ` +
+          `This service is protected from ${operation} operations.`,
       )
     }
   }
@@ -93,9 +121,12 @@ export class RailwayServiceManager {
         try {
           await this.connectImageSource(serviceId, image, environmentId)
           console.log(`[v0] Connected image ${image} to service ${name}`)
-        } catch (connectError) {
-          console.warn(`[v0] Failed to connect image to newly created service, will retry during deploy:`, connectError)
-          // Don't throw - we can connect it later during deploy
+        } catch (connectError: any) {
+          // If image connection fails, log the error but don't fail service creation
+          // The image can be connected later during deploy, but we should surface the error
+          console.warn(`[v0] Failed to connect image to newly created service:`, connectError)
+          // Re-throw with a clearer message so the caller knows the image connection failed
+          throw new Error(`Service created but failed to connect image "${image}": ${connectError.message || connectError}`)
         }
       }
 
@@ -147,6 +178,17 @@ export class RailwayServiceManager {
   async connectImageSource(serviceId: string, image: string, environmentId: string): Promise<void> {
     console.log(`[v0] Connecting image ${image} to service ${serviceId}`)
     
+    // Validate image format
+    if (!image || image.trim().length === 0) {
+      throw new Error("Image name cannot be empty")
+    }
+
+    // Basic validation: image should contain at least a name (e.g., "nginx" or "nginx:latest" or "ghcr.io/org/app:tag")
+    const imageParts = image.split("/")
+    if (imageParts.length === 0 || imageParts[imageParts.length - 1].trim().length === 0) {
+      throw new Error(`Invalid image format: "${image}". Expected format: "image:tag" or "registry/image:tag"`)
+    }
+    
     const connectMutation = `
       mutation ServiceConnect($serviceId: String!, $environmentId: String!, $input: ServiceConnectInput!) {
         serviceConnect(serviceId: $serviceId, environmentId: $environmentId, input: $input) {
@@ -165,9 +207,34 @@ export class RailwayServiceManager {
         },
       })
       console.log(`[v0] Image ${image} connected to service ${serviceId}`)
-    } catch (error) {
+    } catch (error: any) {
       console.error(`[v0] Failed to connect image to service ${serviceId}:`, error)
-      throw error
+      
+      // Extract meaningful error message from Railway API response
+      let errorMessage = `Failed to connect image "${image}" to service`
+      
+      if (error?.response?.errors) {
+        const railwayError = error.response.errors[0]
+        if (railwayError?.message) {
+          errorMessage = railwayError.message
+        }
+      } else if (error?.message) {
+        errorMessage = error.message
+      }
+      
+      // Check for common image-related errors
+      const errorStr = JSON.stringify(error).toLowerCase()
+      if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
+        throw new Error(`Image "${image}" not found. Please verify the image exists in the registry and is accessible. ${errorMessage}`)
+      }
+      if (errorStr.includes("unauthorized") || errorStr.includes("authentication")) {
+        throw new Error(`Authentication failed for image "${image}". The image may be private and require registry credentials. ${errorMessage}`)
+      }
+      if (errorStr.includes("invalid") || errorStr.includes("malformed")) {
+        throw new Error(`Invalid image reference "${image}". Please check the format (e.g., "nginx:latest" or "ghcr.io/org/app:tag"). ${errorMessage}`)
+      }
+      
+      throw new Error(errorMessage)
     }
   }
 
@@ -181,7 +248,7 @@ export class RailwayServiceManager {
       // First, try to connect the image source if not already connected
       try {
         await this.connectImageSource(serviceId, image, environmentId)
-      } catch (connectError) {
+      } catch (connectError: any) {
         // If connection fails, try updating the service instance instead
         // This handles the case where the source might already be connected but needs updating
         console.log(`[v0] Connect failed, trying service instance update:`, connectError)
@@ -204,9 +271,11 @@ export class RailwayServiceManager {
             },
           })
           console.log(`[v0] Service ${serviceId} image updated to ${image}`)
-        } catch (updateError) {
-          // If both fail, log but continue - the image might already be connected
-          console.warn(`[v0] Could not update image source, proceeding with deploy:`, updateError)
+        } catch (updateError: any) {
+          // If both fail, this likely means the image doesn't exist or is invalid
+          // Don't proceed with deployment if we can't set the image source
+          const errorMsg = updateError?.message || connectError?.message || "Unknown error"
+          throw new Error(`Failed to connect or update image "${image}" for service. ${errorMsg}`)
         }
       }
 
