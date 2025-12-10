@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/db"
-import { ServiceState } from "@prisma/client"
+import { ServiceStatus } from "@prisma/client"
 import crypto from "crypto"
 
 interface RailwayWebhookPayload {
@@ -52,31 +52,41 @@ export async function POST(req: NextRequest) {
     }
 
     // Map Railway deployment status to our FSM states
-    let newState: ServiceState | null = null
+    let newStatus: ServiceStatus | null = null
 
     switch (payload.status) {
       case "SUCCESS":
-        newState = ServiceState.ACTIVE
+        newStatus = ServiceStatus.ACTIVE
         break
       case "FAILED":
       case "CRASHED":
-        newState = ServiceState.ERROR
+        newStatus = ServiceStatus.ERROR
         break
       case "REMOVED":
-        newState = ServiceState.STOPPED
+        newStatus = ServiceStatus.STOPPED
+        break
+      case "BUILDING":
+      case "DEPLOYING":
+        newStatus = ServiceStatus.BOOTING
         break
     }
 
-    if (newState) {
+    if (newStatus) {
+      const isTerminalState =
+        newStatus === ServiceStatus.ACTIVE ||
+        newStatus === ServiceStatus.ERROR ||
+        newStatus === ServiceStatus.STOPPED
+
       await prisma.serviceRegistry.update({
         where: { id: service.id },
         data: {
-          state: newState,
-          isLocked: false, // Release lock on terminal state
+          status: newStatus,
+          ...(isTerminalState ? { isLocked: false } : {}), // Release lock only on terminal state
+          lastDeploymentId: payload.deploymentId, // Keep track of latest deployment
         },
       })
 
-      console.log("[v0] Updated service state:", service.name, "->", newState)
+      console.log("[v0] Updated service status:", service.name, "->", newStatus)
     }
 
     return NextResponse.json({ message: "Webhook processed" })
