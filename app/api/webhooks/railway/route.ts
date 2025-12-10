@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/db"
-import { ServiceStatus } from "@prisma/client"
+import { ServiceStatus, ServiceType } from "@prisma/client"
+import { RailwayServiceManager } from "@/lib/railway/service-manager"
 import crypto from "crypto"
 
 interface RailwayWebhookPayload {
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest) {
     }
 
     const payload: RailwayWebhookPayload = JSON.parse(rawBody)
-    console.log("[v0] Received webhook:", payload.type, payload.serviceId)
+    console.log("[v0] Received webhook:", payload.type, payload.serviceId, payload.status)
 
     // Find service in database
     const service = await prisma.serviceRegistry.findUnique({
@@ -69,13 +70,18 @@ export async function POST(req: NextRequest) {
       case "DEPLOYING":
         newStatus = ServiceStatus.BOOTING
         break
+      case "FINISHED":
+      case "COMPLETED":
+        newStatus = ServiceStatus.COMPLETED
+        break
     }
 
     if (newStatus) {
       const isTerminalState =
         newStatus === ServiceStatus.ACTIVE ||
         newStatus === ServiceStatus.ERROR ||
-        newStatus === ServiceStatus.STOPPED
+        newStatus === ServiceStatus.STOPPED ||
+        newStatus === ServiceStatus.COMPLETED
 
       await prisma.serviceRegistry.update({
         where: { id: service.id },
@@ -87,6 +93,20 @@ export async function POST(req: NextRequest) {
       })
 
       console.log("[v0] Updated service status:", service.name, "->", newStatus)
+
+      // JOB LIFECYCLE: Auto-stop if Completed
+      if (service.type === ServiceType.JOB && newStatus === ServiceStatus.COMPLETED) {
+          console.log("[v0] Job finished, triggering auto-cleanup for:", service.name)
+          const railway = new RailwayServiceManager()
+          
+          try {
+              // We need to stop/remove the deployment to scale to zero
+              // Note: 'payload.deploymentId' is the one that just finished.
+              await railway.stopService(service.railwayServiceId!, payload.deploymentId)
+          } catch (error) {
+              console.error("[v0] Failed to auto-cleanup job:", error)
+          }
+      }
     }
 
     return NextResponse.json({ message: "Webhook processed" })
