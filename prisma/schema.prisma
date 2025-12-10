@@ -9,11 +9,18 @@ datasource db {
 
 enum ServiceStatus {
   STOPPED
+  PROVISIONING
   BOOTING
   ACTIVE
+  COMPLETED
   STOPPING
   ERROR
   ORPHANED
+}
+
+enum ServiceType {
+  WORKER
+  JOB
 }
 
 enum NetworkingType {
@@ -25,13 +32,20 @@ model ServiceRegistry {
   id               String         @id @default(uuid())
   name             String
   
+  // Provisioning Recipe
+  image            String?        // Renamed from targetImage
+  port             Int            @default(80)
+  envVars          Json?
+
   // Railway Configuration
-  railwayServiceId String         @unique
+  railwayServiceId String?        @unique // Nullable for unprovisioned services
   railwayProjectId String?
   railwayEnvId     String
   
-  // Locking & Versioning
-  targetImage      String?
+  // Service Behavior
+  type             ServiceType    @default(WORKER)
+
+  // Locking & Safety
   isLocked         Boolean        @default(false)
   
   // Networking Strategy
