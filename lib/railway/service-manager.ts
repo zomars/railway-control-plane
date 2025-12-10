@@ -109,7 +109,7 @@ export class RailwayServiceManager {
         service(id: $serviceId) {
           id
           name
-          deployments(first: 1, orderBy: { createdAt: DESC }) {
+          deployments(first: 1) {
             edges {
               node {
                 id
@@ -153,7 +153,7 @@ export class RailwayServiceManager {
               node {
                 id
                 name
-                deployments(first: 1, orderBy: { createdAt: DESC }) {
+                deployments(first: 1) {
                   edges {
                     node {
                       id
