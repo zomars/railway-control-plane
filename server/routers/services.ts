@@ -47,80 +47,89 @@ export const servicesRouter = router({
   sync: publicProcedure.mutation(async ({ ctx }) => {
     console.log("[v0] Starting service sync with Railway")
 
-    const railwayServices = await ctx.railway.syncAllServices()
-    const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
-    const railwayProjectId = process.env.RAILWAY_PROJECT_ID || null
+    try {
+      const railwayServices = await ctx.railway.syncAllServices()
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const railwayProjectId = process.env.RAILWAY_PROJECT_ID || null
 
-    // Upsert each service
-    for (const service of railwayServices) {
-      const latestDeployment = service.deployments.edges[0]?.node
+      // Upsert each service
+      for (const service of railwayServices) {
+        const latestDeployment = service.deployments.edges[0]?.node
 
-      let status: ServiceStatus = ServiceStatus.STOPPED
-      let lastDeploymentId: string | null = null
+        let status: ServiceStatus = ServiceStatus.STOPPED
+        let lastDeploymentId: string | null = null
 
-      if (latestDeployment) {
-        lastDeploymentId = latestDeployment.id
-        switch (latestDeployment.status) {
-          case "SUCCESS":
-            status = ServiceStatus.ACTIVE
-            break
-          case "FAILED":
-          case "CRASHED":
-            status = ServiceStatus.ERROR
-            break
-          case "BUILDING":
-          case "DEPLOYING":
-            status = ServiceStatus.BOOTING
-            break
-          case "REMOVED":
-            status = ServiceStatus.STOPPED
-            break
-          default:
-            status = ServiceStatus.STOPPED
+        if (latestDeployment) {
+          lastDeploymentId = latestDeployment.id
+          switch (latestDeployment.status) {
+            case "SUCCESS":
+              status = ServiceStatus.ACTIVE
+              break
+            case "FAILED":
+            case "CRASHED":
+              status = ServiceStatus.ERROR
+              break
+            case "BUILDING":
+            case "DEPLOYING":
+              status = ServiceStatus.BOOTING
+              break
+            case "REMOVED":
+              status = ServiceStatus.STOPPED
+              break
+            default:
+              status = ServiceStatus.STOPPED
+          }
         }
+
+        await ctx.prisma.serviceRegistry.upsert({
+          where: { railwayServiceId: service.id },
+          create: {
+            railwayServiceId: service.id,
+            name: service.name,
+            status,
+            railwayProjectId,
+            railwayEnvId,
+            lastDeploymentId,
+            networkingType: NetworkingType.PRIVATE_MESH,
+            lastSyncedAt: new Date(),
+          },
+          update: {
+            name: service.name,
+            status,
+            lastDeploymentId,
+            lastSyncedAt: new Date(),
+          },
+        })
       }
 
-      await ctx.prisma.serviceRegistry.upsert({
-        where: { railwayServiceId: service.id },
-        create: {
-          railwayServiceId: service.id,
-          name: service.name,
-          status,
-          railwayProjectId,
-          railwayEnvId,
-          lastDeploymentId,
-          networkingType: NetworkingType.PRIVATE_MESH,
-          lastSyncedAt: new Date(),
+      // Handle orphans
+      const activeRailwayServiceIds = railwayServices.map((s) => s.id)
+      
+      await ctx.prisma.serviceRegistry.updateMany({
+        where: {
+          railwayServiceId: {
+            notIn: activeRailwayServiceIds,
+            not: null, // Only mark as ORPHANED if it was previously linked to Railway
+          },
+          status: {
+            not: ServiceStatus.ORPHANED,
+          },
         },
-        update: {
-          name: service.name,
-          status,
-          lastDeploymentId,
-          lastSyncedAt: new Date(),
+        data: {
+          status: ServiceStatus.ORPHANED,
         },
       })
+
+      console.log("[v0] Sync completed")
+      return { synced: railwayServices.length }
+    } catch (error) {
+      console.error("[v0] Sync failed FATALLY:", error)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: `Sync failed: ${(error as Error).message}`,
+        cause: error,
+      })
     }
-
-    // Handle orphans
-    const activeRailwayServiceIds = railwayServices.map((s) => s.id)
-    
-    await ctx.prisma.serviceRegistry.updateMany({
-      where: {
-        railwayServiceId: {
-          notIn: activeRailwayServiceIds,
-          not: null, // Only mark as ORPHANED if it was previously linked to Railway
-        },
-        status: {
-          not: ServiceStatus.ORPHANED,
-        },
-      },
-      data: {
-        status: ServiceStatus.ORPHANED,
-      },
-    })
-
-    console.log("[v0] Sync completed")
-    return { synced: railwayServices.length }
   }),
 
   start: publicProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
