@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { router, publicProcedure } from "../trpc"
-import { ServiceStatus, NetworkingType } from "@prisma/client"
+import { ServiceStatus, NetworkingType, ServiceType } from "@prisma/client"
 import { TRPCError } from "@trpc/server"
 
 export const servicesRouter = router({
@@ -9,6 +9,40 @@ export const servicesRouter = router({
       orderBy: { name: "asc" },
     })
   }),
+
+  create: publicProcedure
+    .input(z.object({
+        name: z.string(),
+        image: z.string(),
+        port: z.number().default(80),
+        envVars: z.string().optional(),
+        type: z.enum(["WORKER", "JOB"]),
+    }))
+    .mutation(async ({ ctx, input }) => {
+        let envVarsJson = {};
+        if (input.envVars) {
+            try {
+                envVarsJson = JSON.parse(input.envVars);
+            } catch (e) {
+                // Ignore parse error, treat as empty
+            }
+        }
+        
+        const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env";
+
+        return ctx.prisma.serviceRegistry.create({
+            data: {
+                name: input.name,
+                image: input.image,
+                port: input.port,
+                envVars: envVarsJson,
+                type: input.type as ServiceType,
+                railwayEnvId,
+                status: ServiceStatus.STOPPED,
+                networkingType: NetworkingType.PRIVATE_MESH,
+            }
+        })
+    }),
 
   sync: publicProcedure.mutation(async ({ ctx }) => {
     console.log("[v0] Starting service sync with Railway")
@@ -74,6 +108,7 @@ export const servicesRouter = router({
       where: {
         railwayServiceId: {
           notIn: activeRailwayServiceIds,
+          not: null, // Only mark as ORPHANED if it was previously linked to Railway
         },
         status: {
           not: ServiceStatus.ORPHANED,
@@ -102,12 +137,76 @@ export const servicesRouter = router({
       throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
     }
 
-    if (service.status !== ServiceStatus.STOPPED && service.status !== ServiceStatus.ERROR) {
+    if (service.status !== ServiceStatus.STOPPED && service.status !== ServiceStatus.ERROR && service.status !== ServiceStatus.ORPHANED && service.status !== ServiceStatus.COMPLETED) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
         message: `Cannot start service in ${service.status} state`,
       })
     }
+
+    // CASE 1: Provisioning (New Service)
+    if (!service.railwayServiceId) {
+      console.log("[v0] Provisioning new service:", service.name)
+      
+      // Lock and transition to PROVISIONING
+      await ctx.prisma.serviceRegistry.update({
+        where: { id: input.id },
+        data: {
+          status: ServiceStatus.PROVISIONING,
+          isLocked: true,
+        },
+      })
+
+      try {
+        const projectId = service.railwayProjectId || process.env.RAILWAY_PROJECT_ID
+        if (!projectId) {
+           throw new Error("Project ID is required for provisioning")
+        }
+
+        // 1. Create Service
+        const railwayServiceId = await ctx.railway.createService(service.name)
+
+        // 2. Upsert Variables
+        if (service.envVars && typeof service.envVars === 'object') {
+           // Cast JSON to Record<string, string>
+           const variables = service.envVars as Record<string, string>
+           await ctx.railway.upsertVariables(railwayServiceId, service.railwayEnvId, variables)
+        }
+
+        // 3. Deploy
+        if (service.image) {
+            await ctx.railway.deployService(railwayServiceId, service.image)
+        } else {
+            console.warn("[v0] No image specified for provisioning, skipping deploy trigger")
+        }
+
+        // Update DB with real ID and set to BOOTING (since deploy triggered)
+        await ctx.prisma.serviceRegistry.update({
+          where: { id: input.id },
+          data: {
+            railwayServiceId,
+            status: ServiceStatus.BOOTING,
+            isLocked: true, // Keep locked until webhook confirms
+          },
+        })
+
+      } catch (error) {
+         console.error("[v0] Provisioning failed:", error)
+         await ctx.prisma.serviceRegistry.update({
+            where: { id: input.id },
+            data: {
+               status: ServiceStatus.ERROR,
+               isLocked: false
+            }
+         })
+         throw error
+      }
+
+      return { success: true, message: "Service provisioned and booting" }
+    }
+
+    // CASE 2: Existing Service (Redeploy)
+    console.log("[v0] Starting existing service:", service.name)
 
     // Lock and transition to BOOTING
     await ctx.prisma.serviceRegistry.update({
@@ -118,8 +217,12 @@ export const servicesRouter = router({
       },
     })
 
-    // Call Railway API
     try {
+      // Check if image changed? 
+      // For now, simpler logic: If it exists, just redeploy. 
+      // If we wanted to update image, we'd need to compare and use deployService.
+      // Assuming 'start' means 'redeployment' for existing services as per Brief.
+      
       await ctx.railway.startService(service.railwayServiceId)
     } catch (error) {
       // Rollback on failure
@@ -143,6 +246,10 @@ export const servicesRouter = router({
 
     if (!service) {
       throw new TRPCError({ code: "NOT_FOUND", message: "Service not found" })
+    }
+    
+    if (!service.railwayServiceId) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Service not provisioned yet" })
     }
 
     if (service.isLocked) {
