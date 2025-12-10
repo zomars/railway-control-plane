@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { router, publicProcedure } from "../trpc"
-import { ServiceState } from "@prisma/client"
+import { ServiceStatus, NetworkingType } from "@prisma/client"
 import { TRPCError } from "@trpc/server"
 
 export const servicesRouter = router({
@@ -14,26 +14,35 @@ export const servicesRouter = router({
     console.log("[v0] Starting service sync with Railway")
 
     const railwayServices = await ctx.railway.syncAllServices()
+    const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+    const railwayProjectId = process.env.RAILWAY_PROJECT_ID || null
 
     // Upsert each service
     for (const service of railwayServices) {
       const latestDeployment = service.deployments.edges[0]?.node
 
-      let state: ServiceState = ServiceState.UNKNOWN
+      let status: ServiceStatus = ServiceStatus.STOPPED
+      let lastDeploymentId: string | null = null
+
       if (latestDeployment) {
+        lastDeploymentId = latestDeployment.id
         switch (latestDeployment.status) {
           case "SUCCESS":
-            state = ServiceState.ACTIVE
+            status = ServiceStatus.ACTIVE
             break
           case "FAILED":
-            state = ServiceState.ERROR
+          case "CRASHED":
+            status = ServiceStatus.ERROR
             break
           case "BUILDING":
           case "DEPLOYING":
-            state = ServiceState.BOOTING
+            status = ServiceStatus.BOOTING
+            break
+          case "REMOVED":
+            status = ServiceStatus.STOPPED
             break
           default:
-            state = ServiceState.UNKNOWN
+            status = ServiceStatus.STOPPED
         }
       }
 
@@ -42,16 +51,38 @@ export const servicesRouter = router({
         create: {
           railwayServiceId: service.id,
           name: service.name,
-          state,
+          status,
+          railwayProjectId,
+          railwayEnvId,
+          lastDeploymentId,
+          networkingType: NetworkingType.PRIVATE_MESH,
           lastSyncedAt: new Date(),
         },
         update: {
           name: service.name,
-          state,
+          status,
+          lastDeploymentId,
           lastSyncedAt: new Date(),
         },
       })
     }
+
+    // Handle orphans
+    const activeRailwayServiceIds = railwayServices.map((s) => s.id)
+    
+    await ctx.prisma.serviceRegistry.updateMany({
+      where: {
+        railwayServiceId: {
+          notIn: activeRailwayServiceIds,
+        },
+        status: {
+          not: ServiceStatus.ORPHANED,
+        },
+      },
+      data: {
+        status: ServiceStatus.ORPHANED,
+      },
+    })
 
     console.log("[v0] Sync completed")
     return { synced: railwayServices.length }
@@ -71,10 +102,10 @@ export const servicesRouter = router({
       throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
     }
 
-    if (service.state !== ServiceState.STOPPED && service.state !== ServiceState.ERROR) {
+    if (service.status !== ServiceStatus.STOPPED && service.status !== ServiceStatus.ERROR) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
-        message: `Cannot start service in ${service.state} state`,
+        message: `Cannot start service in ${service.status} state`,
       })
     }
 
@@ -82,7 +113,7 @@ export const servicesRouter = router({
     await ctx.prisma.serviceRegistry.update({
       where: { id: input.id },
       data: {
-        state: ServiceState.BOOTING,
+        status: ServiceStatus.BOOTING,
         isLocked: true,
       },
     })
@@ -95,7 +126,7 @@ export const servicesRouter = router({
       await ctx.prisma.serviceRegistry.update({
         where: { id: input.id },
         data: {
-          state: ServiceState.ERROR,
+          status: ServiceStatus.ERROR,
           isLocked: false,
         },
       })
@@ -118,10 +149,10 @@ export const servicesRouter = router({
       throw new TRPCError({ code: "CONFLICT", message: "Service is locked" })
     }
 
-    if (service.state !== ServiceState.ACTIVE) {
+    if (service.status !== ServiceStatus.ACTIVE) {
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
-        message: `Cannot stop service in ${service.state} state`,
+        message: `Cannot stop service in ${service.status} state`,
       })
     }
 
@@ -136,7 +167,7 @@ export const servicesRouter = router({
     await ctx.prisma.serviceRegistry.update({
       where: { id: input.id },
       data: {
-        state: ServiceState.STOPPING,
+        status: ServiceStatus.STOPPING,
         isLocked: true,
       },
     })
@@ -148,7 +179,7 @@ export const servicesRouter = router({
       await ctx.prisma.serviceRegistry.update({
         where: { id: input.id },
         data: {
-          state: ServiceState.ERROR,
+          status: ServiceStatus.ERROR,
           isLocked: false,
         },
       })

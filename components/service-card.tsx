@@ -4,26 +4,26 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Play, Square, Lock } from "lucide-react"
-import type { ServiceState } from "@prisma/client"
+import type { ServiceStatus } from "@prisma/client"
 import { trpcReact } from "@/lib/trpc/provider"
 
 interface ServiceCardProps {
   service: {
     id: string
     name: string
-    state: ServiceState
+    status: ServiceStatus
     isLocked: boolean
     networkingType: string
   }
 }
 
-const stateColors: Record<ServiceState, string> = {
+const statusColors: Record<ServiceStatus, string> = {
   STOPPED: "bg-muted text-muted-foreground",
   BOOTING: "bg-chart-4 text-black",
   ACTIVE: "bg-chart-1 text-white",
   STOPPING: "bg-chart-5 text-white",
   ERROR: "bg-destructive text-destructive-foreground",
-  UNKNOWN: "bg-muted text-muted-foreground",
+  ORPHANED: "bg-yellow-500 text-white",
 }
 
 export function ServiceCard({ service }: ServiceCardProps) {
@@ -49,8 +49,8 @@ export function ServiceCard({ service }: ServiceCardProps) {
     stopMutation.mutate({ id: service.id })
   }
 
-  const canStart = service.state === "STOPPED" || service.state === "ERROR"
-  const canStop = service.state === "ACTIVE"
+  const canStart = service.status === "STOPPED" || service.status === "ERROR"
+  const canStop = service.status === "ACTIVE"
 
   return (
     <Card>
@@ -63,7 +63,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
             </CardTitle>
             <CardDescription>{service.networkingType}</CardDescription>
           </div>
-          <Badge className={stateColors[service.state]}>{service.state}</Badge>
+          <Badge className={statusColors[service.status]}>{service.status}</Badge>
         </div>
       </CardHeader>
       <CardContent>
