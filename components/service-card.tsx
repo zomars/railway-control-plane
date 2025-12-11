@@ -17,8 +17,6 @@ interface ServiceCardProps {
     status: string
     railwayServiceId: string
     image?: string | null
-    port?: number
-    envVars?: Record<string, string>
     isControlPlane?: boolean
     isProtected?: boolean
     lastDeploymentStatus?: string | null
@@ -118,10 +116,11 @@ export function ServiceCard({ service }: ServiceCardProps) {
   const isProvisioning = service.status === "PROVISIONING"
   const isBooting = service.status === "BOOTING"
   const isBusy = isProvisioning || isBooting || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
+  // Allow stopping even when booting, so remove button should not be disabled by isBooting
+  const isRemoveBusy = isProvisioning || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
 
   // Derived presentation data from live Railway info
   const isControlPlane = service.isControlPlane ?? service.name.toLowerCase().includes("control plane")
-  const projectContext = service.projectContext ?? "Unknown"
 
   const formatDate = (value?: string | null) => {
     if (!value) return "Unknown"
@@ -133,8 +132,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
   const deploymentStatus = service.lastDeploymentStatus ?? "Unknown"
   const deploymentTimestamp = formatDate(service.lastDeploymentUpdatedAt)
   const deploymentUrl = service.lastDeploymentUrl ?? "Not available"
-  const createdAt = formatDate(service.remoteCreatedAt)
-  const updatedAt = formatDate(service.remoteUpdatedAt)
   const env = service.lastDeploymentEnv ?? "Unknown"
   
   // Icon selection
@@ -183,8 +180,8 @@ export function ServiceCard({ service }: ServiceCardProps) {
         </div>
       </div>
 
-      {/* Info Grid */}
-      <div className="grid grid-cols-2 gap-4 mb-6">
+      {/* Info Block */}
+      <div className="mb-6">
         <div className="bg-black/20 rounded-lg p-3 border border-white/5 space-y-1">
           <div className="text-xs text-muted-foreground">Last Deployment</div>
           <div className="text-sm font-semibold text-white flex items-center gap-2">
@@ -196,23 +193,12 @@ export function ServiceCard({ service }: ServiceCardProps) {
           <div className="text-[11px] text-muted-foreground font-mono truncate">{deploymentUrl}</div>
           <div className="text-[11px] text-muted-foreground font-mono">Env: {env}</div>
         </div>
-        <div className="bg-black/20 rounded-lg p-3 border border-white/5 space-y-1">
-          <div className="text-xs text-muted-foreground">Project Context</div>
-          <div className="text-sm font-medium font-mono text-zinc-300">{projectContext}</div>
-          <div className="text-[11px] text-muted-foreground font-mono">Created: {createdAt}</div>
-          <div className="text-[11px] text-muted-foreground font-mono">Updated: {updatedAt}</div>
-        </div>
       </div>
 
       {/* Actions */}
       <div className="flex items-center justify-between pt-2">
         <div className="flex items-center gap-2">
-          {service.isControlPlane ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground cursor-not-allowed opacity-70">
-              <Square className="h-4 w-4 text-zinc-600" />
-              <span>Protected</span>
-            </div>
-          ) : (
+          {!service.image ? null : (
             <div className="text-xs text-muted-foreground">
               Image: <span className="font-mono text-white/80">{service.image ?? "n/a"}</span>
             </div>
@@ -232,7 +218,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
                 ) : (
                     <Play className="h-4 w-4 mr-2 fill-current" />
                 )}
-                {service.railwayServiceId ? "Spin Up" : "Provision"}
+                {service.railwayServiceId ? "Start" : "Provision"}
               </Button>
            )}
 
@@ -262,7 +248,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
                {canRemove && (
                   <Button
                     onClick={handleRemove}
-                    disabled={isBusy}
+                    disabled={isRemoveBusy}
                     size="sm"
                     variant="ghost"
                     className="text-zinc-300 hover:text-white hover:bg-white/10 h-9"
@@ -272,7 +258,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
                     ) : (
                       <Trash2 className="h-4 w-4 mr-2" />
                     )}
-                    Remove Deploy
+                    Stop
                   </Button>
                )}
              </>

@@ -78,18 +78,15 @@ export function createRailwayClient() {
         ): Promise<T> {
           await rateLimiter.acquire()
           // Handle both overloads: (document, ...args) and (options)
-          if (typeof documentOrOptions === "string" || "document" in documentOrOptions) {
-            if ("document" in documentOrOptions) {
-              // Options object format
-              return originalRequest<T, V>(documentOrOptions as RequestOptions<T, V>)
-            } else {
-              // Document + variables format
-              return originalRequest<T, V>(
-                documentOrOptions as RequestDocument,
-                ...variablesAndRequestHeaders
-              )
-            }
+          // Check if documentOrOptions is an object before using 'in' operator
+          const isObject = documentOrOptions !== null && typeof documentOrOptions === "object"
+          const isOptionsFormat = isObject && "document" in documentOrOptions
+          
+          if (isOptionsFormat) {
+            // Options object format
+            return originalRequest<T, V>(documentOrOptions as RequestOptions<T, V>)
           } else {
+            // Document + variables format (string or other)
             return originalRequest<T, V>(
               documentOrOptions as RequestDocument,
               ...variablesAndRequestHeaders

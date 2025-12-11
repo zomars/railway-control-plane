@@ -72,26 +72,12 @@ export const servicesRouter = router({
     const protectedServiceIds = getProtectedServiceIds()
     const controlPlaneProjectId = process.env.RAILWAY_PROJECT_ID
 
-    // Extract service IDs for batch variable fetching
-    const serviceIds = railwayServices.map((service) => service.id)
-
-    // Batch fetch variables for all services in a single query
-    // Variables change less frequently, so longer cache is safe
-    const allVariables = await railwayCache.get(
-      `variables:${projectId}:${railwayEnvId}`,
-      () => ctx.railway.getVariablesForServices(serviceIds, railwayEnvId),
-      60000, // 60 second cache for variables (changes infrequently)
-    )
-
-    // Enrich each service with variables and source (now from cached batch fetch)
+    // Enrich each service with source
     const enrichedServices = railwayServices.map((service) => {
       const latestDeployment = service.deployments.edges[0]?.node
       const deploymentStatus = latestDeployment?.status ?? null
       const status = mapDeploymentStatus(deploymentStatus)
 
-      // Get variables from batch fetch result
-      const variables = allVariables[service.id] ?? {}
-      
       // Source is now included in service from listServices
       const source = service.source
 
@@ -107,15 +93,11 @@ export const servicesRouter = router({
 
       // Extract image from source
       const image = source?.image ?? null
-      // Extract port from variables or default to 80
-      const port = variables.PORT ? parseInt(variables.PORT, 10) : 80
 
       return {
         id: service.id, // Use Railway service ID as the identifier
         name: service.name,
         image,
-        port,
-        envVars: variables,
         railwayServiceId: service.id,
         railwayEnvId,
         status,
@@ -259,10 +241,28 @@ export const servicesRouter = router({
           // Get service details to find image
           const details = await ctx.railway.getServiceDetails(railwayServiceId, railwayEnvId)
           
-          if (!details?.source?.image) {
+          // Check if source exists and has an image configured
+          // Source can be IMAGE type (with image field) or other types
+          if (!details?.source) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: "Service has no source configured. Cannot deploy.",
+            })
+          }
+          
+          // For IMAGE type sources, the image field should be present
+          if (details.source.type === "IMAGE" && !details.source.image) {
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
               message: "Service has no image source configured. Cannot deploy.",
+            })
+          }
+          
+          // If source exists but image is missing, check if it's a different source type
+          if (!details.source.image) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: `Service source type "${details.source.type}" does not have an image configured. Cannot deploy.`,
             })
           }
 
