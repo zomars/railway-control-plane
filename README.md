@@ -9,7 +9,6 @@ A production-grade control plane for managing Railway services with Docker conta
 - **Lifecycle Management**: Start and stop services on-demand
 - **FSM-Based Orchestration**: Strict state transitions (STOPPED → BOOTING → ACTIVE)
 - **Suicide Prevention**: Multi-layer protection against stopping the control plane itself
-- **Webhook Integration**: Real-time status updates from Railway deployments
 - **Type-Safe API**: tRPC with end-to-end TypeScript safety
 - **Optimistic Locking**: Prevent concurrent modifications
 
@@ -50,7 +49,6 @@ The app queries Railway API on startup and displays all services in your project
 - `RAILWAY_ENVIRONMENT_ID`: (Optional) Target environment ID, defaults to "local-env"
 - `RAILWAY_PROTECTED_SERVICE_IDS`: Comma-separated list of service IDs to protect from stop/delete operations (for suicide prevention)
 - `RAILWAY_SERVICE_ID`: This control plane's service ID (for backward compatibility, also included in protected list)
-- `RAILWAY_WEBHOOK_SECRET`: (Optional) Secret for webhook signature verification
 
 ## Architecture
 
@@ -90,7 +88,3 @@ The control plane checks protected service IDs before any stop or delete operati
 - `services.stop` - Stop a service (remove deployment)
 - `services.remove` - Remove active deployment (keeps service shell)
 - `services.delete` - Delete service entirely from Railway
-
-### Webhooks
-
-Configure Railway webhooks to point to `/api/webhooks/railway` for real-time state updates.

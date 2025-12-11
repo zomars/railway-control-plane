@@ -3,7 +3,7 @@
  */
 class RailwayCache {
   private cache = new Map<string, { data: any; timestamp: number }>()
-  private readonly defaultTTL = 5000 // 5 seconds
+  private readonly defaultTTL = 30000 // 30 seconds (optimized for Hobby plan limits)
 
   /**
    * Get cached data, or fetch if not cached or stale

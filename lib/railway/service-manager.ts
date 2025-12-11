@@ -13,6 +13,7 @@ interface ServiceInfo {
   projectId?: string
   createdAt?: string
   updatedAt?: string
+  source?: ServiceSource | null
   deployments: {
     edges: Array<{
       node: {
@@ -100,6 +101,157 @@ export class RailwayServiceManager {
           `This service is protected from ${operation} operations.`,
       )
     }
+  }
+
+  /**
+   * Extract headers from error object (handles various formats from graphql-request)
+   * Returns a normalized object with lowercase keys for case-insensitive lookup
+   */
+  private extractHeaders(error: any): Record<string, any> {
+    const rawHeaders = 
+      error?.response?.headers || 
+      error?.headers || 
+      error?.response?.rawHeaders
+    
+    const headers: Record<string, any> = {}
+    
+    if (!rawHeaders) return headers
+    
+    // Convert Headers object to plain object if needed
+    if (rawHeaders instanceof Headers) {
+      rawHeaders.forEach((value, key) => {
+        headers[key.toLowerCase()] = value
+      })
+    } else if (Array.isArray(rawHeaders)) {
+      // rawHeaders might be an array of [key, value] pairs
+      for (let i = 0; i < rawHeaders.length; i += 2) {
+        const key = rawHeaders[i]
+        const value = rawHeaders[i + 1]
+        if (key) headers[key.toLowerCase()] = value
+      }
+    } else if (typeof rawHeaders === "object") {
+      // Plain object - normalize keys to lowercase for case-insensitive lookup
+      Object.keys(rawHeaders).forEach(key => {
+        headers[key.toLowerCase()] = rawHeaders[key]
+      })
+    }
+    
+    return headers
+  }
+
+  /**
+   * Get a header value (case-insensitive)
+   */
+  private getHeader(headers: Record<string, any>, name: string): any {
+    const lowerName = name.toLowerCase()
+    return headers[lowerName]
+  }
+
+  /**
+   * Check if an error is a rate limit error (429)
+   */
+  private isRateLimitError(error: any): boolean {
+    if (!error) return false
+    
+    // Check status code
+    const status = error?.response?.status || error?.status || error?.code
+    if (status === 429) return true
+    
+    // Check error message
+    const message = String(error?.message || "").toLowerCase()
+    if (message.includes("429") || message.includes("rate limit")) return true
+    
+    // Check GraphQL error code
+    const errorCode = error?.response?.errors?.[0]?.extensions?.code
+    if (errorCode === 429) return true
+    
+    return false
+  }
+
+  /**
+   * Retry a request with exponential backoff on rate limit errors
+   */
+  private async withRetry<T>(
+    operation: () => Promise<T>,
+    maxRetries: number = 3,
+    baseDelay: number = 2000,
+  ): Promise<T> {
+    let lastError: any
+    
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await operation()
+      } catch (error: any) {
+        lastError = error
+        
+        // Only retry on rate limit errors
+        if (!this.isRateLimitError(error) || attempt === maxRetries) {
+          throw error
+        }
+        
+        // Extract rate limit information from Railway API response
+        let delay = Math.min(baseDelay * Math.pow(2, attempt), 30000) // Default exponential backoff
+        let rateLimitDetails = ""
+        
+        // Extract headers from error (handles various formats)
+        const headers = this.extractHeaders(error)
+        
+        // Check for Retry-After header (Railway API provides this in seconds)
+        const retryAfter = this.getHeader(headers, "retry-after")
+        if (retryAfter) {
+          // Retry-After is in seconds (number or string)
+          const retrySeconds = typeof retryAfter === "string" ? parseInt(retryAfter, 10) : retryAfter
+          if (!isNaN(retrySeconds) && retrySeconds > 0) {
+            delay = retrySeconds * 1000 // Convert to milliseconds
+            rateLimitDetails += ` | Retry-After: ${retrySeconds}s`
+          }
+        }
+        
+        // Check for X-RateLimit-* headers (Railway API provides these)
+        const rateLimitInfo: string[] = []
+        const rateLimitLimit = this.getHeader(headers, "x-ratelimit-limit")
+        if (rateLimitLimit) {
+          rateLimitInfo.push(`Limit: ${rateLimitLimit}`)
+        }
+        const rateLimitRemaining = this.getHeader(headers, "x-ratelimit-remaining")
+        if (rateLimitRemaining !== undefined) {
+          rateLimitInfo.push(`Remaining: ${rateLimitRemaining}`)
+        }
+        const rateLimitReset = this.getHeader(headers, "x-ratelimit-reset")
+        if (rateLimitReset) {
+          // X-RateLimit-Reset is a UNIX timestamp in seconds
+          const resetTimestamp = typeof rateLimitReset === "string" ? parseInt(rateLimitReset, 10) : rateLimitReset
+          if (!isNaN(resetTimestamp)) {
+            const resetDate = new Date(resetTimestamp * 1000) // Convert seconds to milliseconds
+            const now = Date.now()
+            const secondsUntilReset = Math.max(0, Math.floor((resetTimestamp * 1000 - now) / 1000))
+            rateLimitInfo.push(`Resets: ${resetDate.toISOString()} (in ${secondsUntilReset}s)`)
+          }
+        }
+        
+        if (rateLimitInfo.length > 0) {
+          rateLimitDetails += ` | ${rateLimitInfo.join(", ")}`
+        }
+        
+        // Extract Railway API error message
+        if (error?.response?.errors?.[0]?.message) {
+          rateLimitDetails += ` | Error: ${error.response.errors[0].message}`
+        }
+        
+        // Log all headers for debugging (if in development)
+        if (process.env.NODE_ENV === "development" && Object.keys(headers).length > 0) {
+          console.log(`[v0] Rate limit headers:`, JSON.stringify(headers, null, 2))
+        }
+        
+        console.log(
+          `[v0] Rate limit hit (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms...${rateLimitDetails}`,
+        )
+        
+        await new Promise((resolve) => setTimeout(resolve, delay))
+      }
+    }
+    
+    throw lastError
   }
 
   /**
@@ -453,6 +605,82 @@ export class RailwayServiceManager {
   }
 
   /**
+   * Batch fetch variables for multiple services in a single GraphQL query
+   * Uses GraphQL aliasing to query multiple services at once
+   */
+  async getVariablesForServices(
+    serviceIds: string[],
+    environmentId: string,
+  ): Promise<Record<string, Record<string, string>>> {
+    if (serviceIds.length === 0) {
+      return {}
+    }
+
+    // Build a query with aliases for each service
+    // GraphQL aliases allow us to query the same field multiple times with different arguments
+    const aliases = serviceIds.map((id, index) => {
+      // Sanitize service ID for use as GraphQL alias (alphanumeric and underscore only)
+      const alias = `vars${index}`
+      return `${alias}: variables(serviceId: $serviceId${index}, environmentId: $environmentId) {
+        name
+        value
+      }`
+    })
+
+    const query = `
+      query GetVariablesForServices(
+        ${serviceIds.map((_, index) => `$serviceId${index}: String!`).join(", ")}
+        $environmentId: String!
+      ) {
+        ${aliases.join("\n        ")}
+      }
+    `
+
+    // Build variables object
+    const variables: Record<string, string> = { environmentId }
+    serviceIds.forEach((id, index) => {
+      variables[`serviceId${index}`] = id
+    })
+
+    try {
+      const response = await this.withRetry(async () => {
+        return await this.client.request<Record<string, ServiceVariable[]>>(query, variables)
+      })
+
+      // Map the aliased responses back to service IDs
+      const result: Record<string, Record<string, string>> = {}
+      serviceIds.forEach((serviceId, index) => {
+        const alias = `vars${index}`
+        const serviceVariables = response[alias] || []
+        const variablesMap: Record<string, string> = {}
+        serviceVariables.forEach((v) => {
+          variablesMap[v.name] = v.value
+        })
+        result[serviceId] = variablesMap
+      })
+
+      return result
+    } catch (error: any) {
+      // If batch query fails, fall back to individual queries (but log the error)
+      console.error(`[v0] Failed to batch fetch variables, falling back to individual queries:`, error)
+      
+      // Fallback: fetch individually
+      const result: Record<string, Record<string, string>> = {}
+      await Promise.all(
+        serviceIds.map(async (serviceId) => {
+          try {
+            result[serviceId] = await this.getServiceVariables(serviceId, environmentId)
+          } catch (err) {
+            // Silently fail for individual services to avoid cascading errors
+            result[serviceId] = {}
+          }
+        }),
+      )
+      return result
+    }
+  }
+
+  /**
    * Get service source configuration (image, repo, etc.)
    */
   async getServiceSource(serviceId: string, environmentId: string): Promise<ServiceSource | null> {
@@ -595,9 +823,9 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Sync all services from Railway project
+   * List all services from Railway project
    */
-  async syncAllServices(): Promise<ServiceInfo[]> {
+  async listServices(): Promise<ServiceInfo[]> {
     const query = `
       query GetProjectServices($projectId: String!) {
         project(id: $projectId) {
@@ -629,17 +857,119 @@ export class RailwayServiceManager {
     `
 
     try {
-      const response = await this.client.request<{
-        project: {
-          services: {
-            edges: Array<{ node: ServiceInfo }>
+      const response = await this.withRetry(async () => {
+        return await this.client.request<{
+          project: {
+            services: {
+              edges: Array<{ node: ServiceInfo }>
+            }
           }
-        }
-      }>(query, { projectId: this.projectId })
+        }>(query, { projectId: this.projectId })
+      })
 
       return response.project.services.edges.map((edge) => edge.node)
-    } catch (error) {
-      console.error(`[v0] Failed to sync services:`, error)
+    } catch (error: any) {
+      // Extract detailed error information from Railway API
+      let errorMessage = error?.message || "Unknown error"
+      
+      // GraphQL errors from graphql-request have response.errors array
+      if (error?.response?.errors?.[0]) {
+        const graphqlError = error.response.errors[0]
+        if (graphqlError.message) {
+          errorMessage += ` | Railway API Error: ${graphqlError.message}`
+        }
+        // Check for extensions (often contains additional error details)
+        if (graphqlError.extensions) {
+          const extStr = JSON.stringify(graphqlError.extensions)
+          if (extStr && extStr !== "{}") {
+            errorMessage += ` | Extensions: ${extStr}`
+          }
+        }
+      }
+      
+      // Check for rate limit headers (Railway API provides these)
+      const headers = this.extractHeaders(error)
+      
+      if (Object.keys(headers).length > 0) {
+        const rateLimitHeaders: string[] = []
+        
+        // Check for Retry-After (Railway provides this in seconds)
+        const retryAfter = this.getHeader(headers, "retry-after")
+        if (retryAfter) {
+          rateLimitHeaders.push(`Retry-After: ${retryAfter}s`)
+        }
+        
+        // Check for X-RateLimit-* headers (Railway provides these)
+        const rateLimitLimit = this.getHeader(headers, "x-ratelimit-limit")
+        if (rateLimitLimit) {
+          rateLimitHeaders.push(`Limit: ${rateLimitLimit}`)
+        }
+        const rateLimitRemaining = this.getHeader(headers, "x-ratelimit-remaining")
+        if (rateLimitRemaining !== undefined) {
+          rateLimitHeaders.push(`Remaining: ${rateLimitRemaining}`)
+        }
+        const rateLimitReset = this.getHeader(headers, "x-ratelimit-reset")
+        if (rateLimitReset) {
+          // X-RateLimit-Reset is a UNIX timestamp in seconds
+          const resetTimestamp = typeof rateLimitReset === "string" ? parseInt(rateLimitReset, 10) : rateLimitReset
+          if (!isNaN(resetTimestamp)) {
+            const resetDate = new Date(resetTimestamp * 1000)
+            const now = Date.now()
+            const secondsUntilReset = Math.max(0, Math.floor((resetTimestamp * 1000 - now) / 1000))
+            rateLimitHeaders.push(`Resets: ${resetDate.toISOString()} (in ${secondsUntilReset}s)`)
+          }
+        }
+        const rateLimitUsed = this.getHeader(headers, "x-ratelimit-used")
+        if (rateLimitUsed !== undefined) {
+          rateLimitHeaders.push(`Used: ${rateLimitUsed}`)
+        }
+        
+        if (rateLimitHeaders.length > 0) {
+          errorMessage += ` | Rate Limit: ${rateLimitHeaders.join(", ")}`
+        }
+        
+        // Log all headers for debugging
+        const headersStr = JSON.stringify(headers)
+        if (headersStr && headersStr !== "{}") {
+          errorMessage += ` | All Headers: ${headersStr}`
+        }
+      }
+      
+      // Check response body/data for additional error info
+      if (error?.response?.data && typeof error.response.data === "object") {
+        const dataStr = JSON.stringify(error.response.data)
+        if (dataStr && dataStr !== "{}" && !dataStr.includes(errorMessage)) {
+          errorMessage += ` | Response Data: ${dataStr}`
+        }
+      }
+      
+      console.error(`[v0] Failed to list services: ${errorMessage}`)
+      
+      // Log full error structure for debugging (especially to see what Railway sends)
+      try {
+        const errorDump: any = {
+          message: error?.message,
+          status: error?.status || error?.response?.status,
+          code: error?.code,
+          response: {
+            status: error?.response?.status,
+            statusText: error?.response?.statusText,
+            headers: error?.response?.headers || error?.response?.rawHeaders || error?.headers,
+            errors: error?.response?.errors,
+            data: error?.response?.data,
+          },
+          request: error?.request ? {
+            url: error?.request?.url,
+            method: error?.request?.method,
+            headers: error?.request?.headers,
+          } : undefined,
+        }
+        console.error(`[v0] Full error structure:`, JSON.stringify(errorDump, null, 2))
+      } catch (dumpError) {
+        // Fallback to simple stringify if structured dump fails
+        console.error(`[v0] Full error object:`, JSON.stringify(error, null, 2))
+      }
+      
       throw error
     }
   }
@@ -648,7 +978,7 @@ export class RailwayServiceManager {
    * Find a service by name in the current project
    */
   async findServiceByName(name: string): Promise<ServiceInfo | null> {
-    const services = await this.syncAllServices()
+    const services = await this.listServices()
     const match = services.find((svc) => svc.name === name)
     return match ?? null
   }

@@ -8,7 +8,7 @@
     - Provisions services from Docker Images (Service Factory).
     - Starts services via GraphQL (Trigger Deploy).
     - Stops services via GraphQL (Remove Deployment / Scale to Zero).
-    - Monitors status via Webhooks.
+    - Monitors status via Railway API.
 - **Hard Constraint**: The Control Plane is a persistent service. It must manage ephemeral workers without ever accidentally killing itself ("Suicide Prevention").
 
 ## 2. Recommended Tech Stack
@@ -26,7 +26,7 @@ The Control Plane is **stateless** - it does not maintain a persistent database.
 
 ### Service Discovery
 
-- Services are discovered by querying Railway's GraphQL API (`syncAllServices()`)
+- Services are discovered by querying Railway's GraphQL API (`listServices()`)
 - Service metadata (name, image, environment variables, deployment status) is fetched directly from Railway
 - No local database synchronization required - Railway API provides real-time state
 
@@ -48,15 +48,15 @@ Service states are derived from Railway deployment status:
 
 ## 4. The Finite State Machine (FSM)
 
-The backend enforces state transitions based on Railway API responses and webhook events. States are derived from Railway deployment status, not stored in a database.
+The backend enforces state transitions based on Railway API responses. States are derived from Railway deployment status, not stored in a database.
 
 | From | To | Trigger | Logic |
 | :--- | :--- | :--- | :--- |
 | **STOPPED** | **BOOTING** | User Action (Start) | 1. Check if service exists in Railway.<br>2. If not, call `serviceCreate` to create service shell.<br>3. Call `connectImageSource` to attach Docker image.<br>4. Call `serviceInstanceDeploy` to trigger deployment. |
-| **BOOTING** | **ACTIVE** | Webhook | Received `SUCCESS` status from Railway deployment webhook. |
-| **BOOTING** | **ERROR** | Webhook | Received `FAILED` or `CRASHED` status from Railway. |
+| **BOOTING** | **ACTIVE** | Railway API | Deployment status is `SUCCESS` (checked via Railway API polling). |
+| **BOOTING** | **ERROR** | Railway API | Deployment status is `FAILED` or `CRASHED` (checked via Railway API polling). |
 | **ACTIVE** | **STOPPED** | User Action (Stop) | Call `deploymentRemove` to remove active deployment. |
-| **ACTIVE** | **COMPLETED** | Webhook | (Job Mode) Service exited with Code 0, status `COMPLETED`. |
+| **ACTIVE** | **COMPLETED** | Railway API | (Job Mode) Service exited with Code 0, status `COMPLETED` (checked via Railway API polling). |
 | **COMPLETED** | **STOPPED** | System Auto | (Job Mode) Cleanup. Call `deploymentRemove`. |
 
 ## 5. Implementation Specifications
@@ -95,7 +95,7 @@ The `RailwayServiceManager` class handles all Railway API interactions.
 
 ### B. Service Discovery & Sync
 
-- **`syncAllServices()`**: Queries Railway project to get all services
+- **`listServices()`**: Queries Railway project to get all services
 - **`getServiceDetails()`**: Fetches service metadata, source (image), and environment variables
 - **Real-time sync**: Services are queried on-demand with caching for performance
 - **No drift issues**: Railway API is always authoritative
@@ -117,30 +117,21 @@ Services are deployed from Docker container images:
 1. Verify service exists (or create if needed)
 2. Ensure Docker image source is connected
 3. Deploy service instance (triggers container pull and start)
-4. Monitor deployment via webhooks
+4. Monitor deployment via Railway API polling
 
 **Stop Service:**
 1. Get active deployment ID from Railway
 2. Remove deployment via `deploymentRemove` mutation
 3. Container stops, but service shell remains for future use
 
-### E. Webhook Ingestion
-
-- **Route**: `/api/webhooks/railway`
-- **Security**: Verify `X-Railway-Signature` HMAC
-- **Logic**: Handle `SUCCESS`, `FAILED`, `CRASHED`, `REMOVED`, `COMPLETED` events
-- **Cache Invalidation**: Automatically invalidates cache on webhook events
-- **Lock Management**: Releases operation locks on terminal states
-
-### F. Observability
+### E. Observability
 
 - **Service Status**: Real-time status from Railway API
 - **Deployment Logs**: Support for `deploymentLogs` query (when available)
-- **Activity Tracking**: Webhook events provide deployment lifecycle updates
+- **Activity Tracking**: Deployment lifecycle updates via Railway API polling
 
 ## 6. Development Priorities
 
 1.  **Setup**: Initialize Next.js + tRPC + Railway GraphQL client
 2.  **Core**: Implement `RailwayServiceManager` with Docker image deployment and lifecycle management
-3.  **Webhooks**: Implement webhook handler for real-time status updates
-4.  **UI**: Build Dashboard with "New Service" form (Docker image input, env vars) and Start/Stop controls
+3.  **UI**: Build Dashboard with "New Service" form (Docker image input, env vars) and Start/Stop controls

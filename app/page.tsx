@@ -9,9 +9,10 @@ import { Shield, Layout, Server } from "lucide-react"
 import { trpcReact } from "@/lib/trpc/provider"
 
 export default function HomePage() {
-  // Polling is configured in TRPCProvider (5 second interval)
+  // Polling optimized for Hobby plan limits (1,000/hour, 10/second)
+  // 30 second interval = 120 requests/hour per user (well under 1,000/hour limit)
   const { data: services, isLoading } = trpcReact.services.list.useQuery(undefined, {
-    refetchInterval: 5000, // Poll every 5 seconds
+    refetchInterval: 30000, // Poll every 30 seconds (120 requests/hour per user)
   })
 
   return (

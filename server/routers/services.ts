@@ -59,70 +59,77 @@ export const servicesRouter = router({
   list: publicProcedure.query(async ({ ctx }) => {
     // Use cached Railway services with stale-while-revalidate
     const projectId = process.env.RAILWAY_PROJECT_ID || "default"
+    const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+    
+    // Optimized cache TTLs for Hobby plan: 1,000 requests/hour, 10 requests/second
+    // Longer TTLs reduce API calls while still keeping data reasonably fresh
     const railwayServices = await railwayCache.get(
       `services:${projectId}`,
-      () => ctx.railway.syncAllServices(),
-      5000, // 5 second cache
+      () => ctx.railway.listServices(),
+      30000, // 30 second cache (balances freshness with rate limits)
     )
-    console.log("railwayServices", railwayServices)
 
     const protectedServiceIds = getProtectedServiceIds()
     const controlPlaneProjectId = process.env.RAILWAY_PROJECT_ID
-    const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
 
-    // Enrich each service with variables and source if needed
-    const enrichedServices = await Promise.all(
-      railwayServices.map(async (service) => {
-        const latestDeployment = service.deployments.edges[0]?.node
-        const deploymentStatus = latestDeployment?.status ?? null
-        const status = mapDeploymentStatus(deploymentStatus)
+    // Extract service IDs for batch variable fetching
+    const serviceIds = railwayServices.map((service) => service.id)
 
-        // Get variables and source for each service (cached)
-        const details = await railwayCache.get(
-          `service:${service.id}:${railwayEnvId}`,
-          () => ctx.railway.getServiceDetails(service.id, railwayEnvId),
-          10000, // 10 second cache for details
-        )
-        console.log("details", details)
-
-        const isControlPlane = protectedServiceIds.has(service.id)
-        const isProtected = isControlPlane
-
-        const projectContext =
-          service.projectId && controlPlaneProjectId
-            ? service.projectId === controlPlaneProjectId
-              ? "Same Project (Local)"
-              : "External (Remote)"
-            : null
-
-        // Extract image from source
-        const image = details?.source?.image ?? null
-        // Extract port from variables or default to 80
-        const port = details?.variables?.PORT
-          ? parseInt(details.variables.PORT, 10)
-          : 80
-
-        return {
-          id: service.id, // Use Railway service ID as the identifier
-          name: service.name,
-          image,
-          port,
-          envVars: details?.variables ?? {},
-          railwayServiceId: service.id,
-          railwayEnvId,
-          status,
-          isControlPlane,
-          isProtected,
-          lastDeploymentStatus: deploymentStatus,
-          lastDeploymentUpdatedAt: latestDeployment?.updatedAt ?? latestDeployment?.createdAt ?? null,
-          lastDeploymentUrl: latestDeployment?.url ?? null,
-          lastDeploymentEnv: latestDeployment?.environmentId ?? null,
-          remoteCreatedAt: service.createdAt ?? null,
-          remoteUpdatedAt: service.updatedAt ?? null,
-          projectContext,
-        }
-      }),
+    // Batch fetch variables for all services in a single query
+    // Variables change less frequently, so longer cache is safe
+    const allVariables = await railwayCache.get(
+      `variables:${projectId}:${railwayEnvId}`,
+      () => ctx.railway.getVariablesForServices(serviceIds, railwayEnvId),
+      60000, // 60 second cache for variables (changes infrequently)
     )
+
+    // Enrich each service with variables and source (now from cached batch fetch)
+    const enrichedServices = railwayServices.map((service) => {
+      const latestDeployment = service.deployments.edges[0]?.node
+      const deploymentStatus = latestDeployment?.status ?? null
+      const status = mapDeploymentStatus(deploymentStatus)
+
+      // Get variables from batch fetch result
+      const variables = allVariables[service.id] ?? {}
+      
+      // Source is now included in service from listServices
+      const source = service.source
+
+      const isControlPlane = protectedServiceIds.has(service.id)
+      const isProtected = isControlPlane
+
+      const projectContext =
+        service.projectId && controlPlaneProjectId
+          ? service.projectId === controlPlaneProjectId
+            ? "Same Project (Local)"
+            : "External (Remote)"
+          : null
+
+      // Extract image from source
+      const image = source?.image ?? null
+      // Extract port from variables or default to 80
+      const port = variables.PORT ? parseInt(variables.PORT, 10) : 80
+
+      return {
+        id: service.id, // Use Railway service ID as the identifier
+        name: service.name,
+        image,
+        port,
+        envVars: variables,
+        railwayServiceId: service.id,
+        railwayEnvId,
+        status,
+        isControlPlane,
+        isProtected,
+        lastDeploymentStatus: deploymentStatus,
+        lastDeploymentUpdatedAt: latestDeployment?.updatedAt ?? latestDeployment?.createdAt ?? null,
+        lastDeploymentUrl: latestDeployment?.url ?? null,
+        lastDeploymentEnv: latestDeployment?.environmentId ?? null,
+        remoteCreatedAt: service.createdAt ?? null,
+        remoteUpdatedAt: service.updatedAt ?? null,
+        projectContext,
+      }
+    })
 
     // Sort by name
     return enrichedServices.sort((a, b) => a.name.localeCompare(b.name))
@@ -205,6 +212,7 @@ export const servicesRouter = router({
 
       // Invalidate cache
       railwayCache.invalidatePattern(`services:${projectId}`)
+      railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
 
       return {
         id: railwayServiceId,
@@ -221,6 +229,7 @@ export const servicesRouter = router({
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
       const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Check lock
       if (operationLocks.isLocked(railwayServiceId, "start")) {
@@ -263,6 +272,7 @@ export const servicesRouter = router({
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)
         railwayCache.invalidatePattern("services:")
+        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
 
         return { success: true }
       } catch (error) {
@@ -275,6 +285,8 @@ export const servicesRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Check lock
       if (operationLocks.isLocked(railwayServiceId, "stop")) {
@@ -310,6 +322,7 @@ export const servicesRouter = router({
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)
         railwayCache.invalidatePattern("services:")
+        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
 
         return { success: true }
       } catch (error) {
@@ -322,6 +335,8 @@ export const servicesRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Check lock
       if (operationLocks.isLocked(railwayServiceId, "remove")) {
@@ -357,6 +372,7 @@ export const servicesRouter = router({
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)
         railwayCache.invalidatePattern("services:")
+        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
 
         return { success: true }
       } catch (error) {
@@ -369,6 +385,8 @@ export const servicesRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Prevent deleting protected services
       const protectedServiceIds = getProtectedServiceIds()
