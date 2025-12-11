@@ -12,7 +12,7 @@ const missingEnvMessage = "CONTROL_PLANE_PASSWORD is not configured"
 const isPublic = (pathname: string) =>
   PUBLIC_PATH_PREFIXES.some((path) => pathname.startsWith(path))
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl
 
   if (isPublic(pathname)) return NextResponse.next()
