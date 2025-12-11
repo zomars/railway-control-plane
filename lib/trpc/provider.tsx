@@ -16,7 +16,19 @@ function getBaseUrl() {
 }
 
 export function TRPCProvider({ children }: { children: React.ReactNode }) {
-  const [queryClient] = useState(() => new QueryClient())
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            staleTime: 3000, // Consider data stale after 3 seconds
+            refetchInterval: 5000, // Poll every 5 seconds when tab is visible
+            refetchIntervalInBackground: false, // Don't poll in background
+            refetchOnWindowFocus: true, // Refetch when window regains focus
+          },
+        },
+      }),
+  )
   const [trpcClient] = useState(() =>
     trpcReact.createClient({
       links: [

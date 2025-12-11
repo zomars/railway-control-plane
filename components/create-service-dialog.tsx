@@ -41,7 +41,6 @@ const formSchema = z.object({
   serviceLabel: z.string().min(2, "Name must be at least 2 characters"),
   image: z.string().min(1, "Docker image is required"),
   port: z.coerce.number().min(1, "Port must be valid"),
-  type: z.enum(["WORKER", "JOB"]),
   envVars: z.string().optional(),
 })
 
@@ -55,7 +54,6 @@ export function CreateServiceDialog() {
       serviceLabel: "",
       image: "",
       port: 80,
-      type: "WORKER",
       envVars: "",
     },
   })
@@ -142,43 +140,20 @@ export function CreateServiceDialog() {
               )}
             />
 
-            <div className="grid grid-cols-2 items-start gap-4">
-              <FormField
-                control={form.control}
-                name="port"
-                render={({ field }) => (
-                  <FormItem className="space-y-2">
-                    <FormLabel>Port</FormLabel>
-                    <FormControl>
-                      <Input type="number" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="type"
-                render={({ field }) => (
-                  <FormItem className="space-y-2">
-                    <FormLabel>Type</FormLabel>
-                    <Select onValueChange={field.onChange} defaultValue={field.value}>
-                      <FormControl>
-                        <SelectTrigger className="w-full">
-                          <SelectValue placeholder="Select a type" />
-                        </SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        <SelectItem value="WORKER">Worker (long-running)</SelectItem>
-                        <SelectItem value="JOB">Job (run & stop)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <FormDescription>Choose how Railway keeps it running.</FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
+            <FormField
+              control={form.control}
+              name="port"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Port</FormLabel>
+                  <FormControl>
+                    <Input type="number" {...field} />
+                  </FormControl>
+                  <FormDescription>Port the service will listen on (default: 80)</FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
 
             <FormField
               control={form.control}

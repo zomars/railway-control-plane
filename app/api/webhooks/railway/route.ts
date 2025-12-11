@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { prisma } from "@/lib/db"
-import { ServiceStatus, ServiceType } from "@prisma/client"
 import { RailwayServiceManager } from "@/lib/railway/service-manager"
+import { railwayCache } from "@/lib/railway/cache"
+import { operationLocks } from "@/lib/railway/locks"
 import crypto from "crypto"
 
 interface RailwayWebhookPayload {
@@ -42,72 +42,38 @@ export async function POST(req: NextRequest) {
     const payload: RailwayWebhookPayload = JSON.parse(rawBody)
     console.log("[v0] Received webhook:", payload.type, payload.serviceId, payload.status)
 
-    // Find service in database
-    const service = await prisma.serviceRegistry.findUnique({
-      where: { railwayServiceId: payload.serviceId },
-    })
+    // Verify service exists in Railway (no database lookup needed)
+    const railway = new RailwayServiceManager()
+    const serviceStatus = await railway.getServiceStatus(payload.serviceId)
 
-    if (!service) {
-      console.warn("[v0] Service not found:", payload.serviceId)
-      return NextResponse.json({ message: "Service not tracked" }, { status: 200 })
+    if (!serviceStatus) {
+      console.warn("[v0] Service not found in Railway:", payload.serviceId)
+      return NextResponse.json({ message: "Service not found" }, { status: 200 })
     }
 
-    // Map Railway deployment status to our FSM states
-    let newStatus: ServiceStatus | null = null
+    // Release lock if this is a terminal state
+    const isTerminalState =
+      payload.status === "SUCCESS" ||
+      payload.status === "FAILED" ||
+      payload.status === "CRASHED" ||
+      payload.status === "REMOVED" ||
+      payload.status === "COMPLETED"
 
-    switch (payload.status) {
-      case "SUCCESS":
-        newStatus = ServiceStatus.ACTIVE
-        break
-      case "FAILED":
-      case "CRASHED":
-        newStatus = ServiceStatus.ERROR
-        break
-      case "REMOVED":
-        newStatus = ServiceStatus.STOPPED
-        break
-      case "BUILDING":
-      case "DEPLOYING":
-        newStatus = ServiceStatus.BOOTING
-        break
-      case "FINISHED":
-      case "COMPLETED":
-        newStatus = ServiceStatus.COMPLETED
-        break
+    if (isTerminalState) {
+      operationLocks.release(payload.serviceId, "start")
+      operationLocks.release(payload.serviceId, "stop")
+      operationLocks.release(payload.serviceId, "remove")
     }
 
-    if (newStatus) {
-      const isTerminalState =
-        newStatus === ServiceStatus.ACTIVE ||
-        newStatus === ServiceStatus.ERROR ||
-        newStatus === ServiceStatus.STOPPED ||
-        newStatus === ServiceStatus.COMPLETED
+    // Invalidate cache for this service
+    railwayCache.invalidatePattern(`service:${payload.serviceId}`)
+    railwayCache.invalidatePattern("services:")
 
-      await prisma.serviceRegistry.update({
-        where: { id: service.id },
-        data: {
-          status: newStatus,
-          ...(isTerminalState ? { isLocked: false } : {}), // Release lock only on terminal state
-          lastDeploymentId: payload.deploymentId, // Keep track of latest deployment
-        },
-      })
+    // Optional: Auto-stop for jobs (if we want to keep this feature)
+    // We could check for a Railway variable like _CONTROL_PLANE_TYPE=JOB
+    // For now, we'll skip this since we removed ServiceType
 
-      console.log("[v0] Updated service status:", service.name, "->", newStatus)
-
-      // JOB LIFECYCLE: Auto-stop if Completed
-      if (service.type === ServiceType.JOB && newStatus === ServiceStatus.COMPLETED) {
-          console.log("[v0] Job finished, triggering auto-cleanup for:", service.name)
-          const railway = new RailwayServiceManager()
-          
-          try {
-              // We need to stop/remove the deployment to scale to zero
-              // Note: 'payload.deploymentId' is the one that just finished.
-              await railway.stopService(service.railwayServiceId!, payload.deploymentId)
-          } catch (error) {
-              console.error("[v0] Failed to auto-cleanup job:", error)
-          }
-      }
-    }
+    console.log("[v0] Webhook processed for service:", payload.serviceId, "status:", payload.status)
 
     return NextResponse.json({ message: "Webhook processed" })
   } catch (error) {

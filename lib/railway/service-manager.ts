@@ -27,6 +27,18 @@ interface ServiceInfo {
   }
 }
 
+interface ServiceVariable {
+  name: string
+  value: string
+}
+
+interface ServiceSource {
+  type: string
+  image?: string
+  repo?: string
+  branch?: string
+}
+
 export class RailwayServiceManager {
   private client: GraphQLClient
   private projectId: string
@@ -398,6 +410,183 @@ export class RailwayServiceManager {
       }
     } catch (error) {
       console.error(`[v0] Failed to get service status for ${serviceId}:`, error)
+      return null
+    }
+  }
+
+  /**
+   * Get service variables for a specific service and environment
+   */
+  async getServiceVariables(serviceId: string, environmentId: string): Promise<Record<string, string>> {
+    const query = `
+      query GetServiceVariables($serviceId: String!, $environmentId: String!) {
+        variables(serviceId: $serviceId, environmentId: $environmentId) {
+          name
+          value
+        }
+      }
+    `
+
+    try {
+      const response = await this.client.request<{
+        variables: ServiceVariable[]
+      }>(query, { serviceId, environmentId })
+
+      const variables: Record<string, string> = {}
+      if (response.variables) {
+        response.variables.forEach((v) => {
+          variables[v.name] = v.value
+        })
+      }
+      return variables
+    } catch (error: any) {
+      // Check if this is a "service not found" type error
+      const isServiceNotFound = this.isServiceNotFoundError(error)
+      if (!isServiceNotFound) {
+        console.error(`[v0] Failed to get variables for service ${serviceId}:`, error)
+      }
+      return {}
+    }
+  }
+
+  /**
+   * Get service source configuration (image, repo, etc.)
+   */
+  async getServiceSource(serviceId: string, environmentId: string): Promise<ServiceSource | null> {
+    const query = `
+      query GetServiceSource($serviceId: String!) {
+        service(id: $serviceId) {
+          id
+          source {
+            type
+            image
+            repo
+            branch
+          }
+        }
+      }
+    `
+
+    try {
+      const response = await this.client.request<{
+        service: {
+          id: string
+          source: ServiceSource | null
+        }
+      }>(query, { serviceId })
+
+      return response.service.source
+    } catch (error) {
+      console.error(`[v0] Failed to get source for service ${serviceId}:`, error)
+      return null
+    }
+  }
+
+  /**
+   * Check if an error indicates the service was not found
+   */
+  private isServiceNotFoundError(error: any): boolean {
+    if (!error) return false
+    
+    // Check for common "not found" indicators in Railway API errors
+    const errorStr = JSON.stringify(error).toLowerCase()
+    const errorMessage = error?.message?.toLowerCase() || ""
+    const responseErrors = error?.response?.errors || []
+    
+    // Check error message
+    if (errorMessage.includes("not found") || 
+        errorMessage.includes("does not exist") ||
+        errorMessage.includes("service not found")) {
+      return true
+    }
+    
+    // Check response errors
+    for (const err of responseErrors) {
+      const errMsg = (err?.message || "").toLowerCase()
+      if (errMsg.includes("not found") || 
+          errMsg.includes("does not exist") ||
+          errMsg.includes("service not found")) {
+        return true
+      }
+    }
+    
+    // Check if service is null in response (service was deleted)
+    if (error?.response?.data?.service === null) {
+      return true
+    }
+    
+    return false
+  }
+
+  /**
+   * Get full service details including variables and source
+   */
+  async getServiceDetails(serviceId: string, environmentId: string): Promise<{
+    service: ServiceInfo
+    variables: Record<string, string>
+    source: ServiceSource | null
+  } | null> {
+    const query = `
+      query GetServiceDetails($serviceId: String!) {
+        service(id: $serviceId) {
+          id
+          name
+          projectId
+          createdAt
+          updatedAt
+          source {
+            type
+            image
+            repo
+            branch
+          }
+          deployments(first: 1) {
+            edges {
+              node {
+                id
+                status
+                createdAt
+                updatedAt
+                url
+                environmentId
+              }
+            }
+          }
+        }
+      }
+    `
+
+    try {
+      // Fetch service info and source, then variables separately
+      const [serviceResponse, variables] = await Promise.all([
+        this.client.request<{
+          service: ServiceInfo & { source: ServiceSource | null }
+        }>(query, { serviceId }),
+        this.getServiceVariables(serviceId, environmentId),
+      ])
+
+      if (!serviceResponse.service) {
+        return null
+      }
+
+      return {
+        service: {
+          id: serviceResponse.service.id,
+          name: serviceResponse.service.name,
+          projectId: serviceResponse.service.projectId,
+          createdAt: serviceResponse.service.createdAt,
+          updatedAt: serviceResponse.service.updatedAt,
+          deployments: serviceResponse.service.deployments,
+        },
+        variables,
+        source: serviceResponse.service.source,
+      }
+    } catch (error: any) {
+      // Only log non-"not found" errors to reduce noise
+      const isServiceNotFound = this.isServiceNotFoundError(error)
+      if (!isServiceNotFound) {
+        console.error(`[v0] Failed to get service details for ${serviceId}:`, error)
+      }
       return null
     }
   }

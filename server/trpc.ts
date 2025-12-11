@@ -1,10 +1,8 @@
 import { initTRPC } from "@trpc/server"
-import { prisma } from "@/lib/db"
 import { RailwayServiceManager } from "@/lib/railway/service-manager"
 
 export const createContext = async () => {
   return {
-    prisma,
     railway: new RailwayServiceManager(),
   }
 }

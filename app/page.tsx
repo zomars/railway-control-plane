@@ -5,22 +5,14 @@ import { CreateServiceDialog } from "@/components/create-service-dialog"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { ActivityLog } from "@/components/activity-log"
-import { RefreshCw, Shield, Layout, Server } from "lucide-react"
+import { Shield, Layout, Server } from "lucide-react"
 import { trpcReact } from "@/lib/trpc/provider"
 
 export default function HomePage() {
-  const { data: services, isLoading } = trpcReact.services.list.useQuery()
-  const utils = trpcReact.useUtils()
-
-  const syncMutation = trpcReact.services.sync.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
-    },
+  // Polling is configured in TRPCProvider (5 second interval)
+  const { data: services, isLoading } = trpcReact.services.list.useQuery(undefined, {
+    refetchInterval: 5000, // Poll every 5 seconds
   })
-
-  const handleSync = () => {
-    syncMutation.mutate()
-  }
 
   return (
     <main className="min-h-screen bg-[#0B0E14] text-foreground p-6 font-sans">
@@ -53,16 +45,6 @@ export default function HomePage() {
               <h2 className="text-lg font-semibold">Service Registry</h2>
               <div className="flex gap-2">
                  <CreateServiceDialog />
-                <Button 
-                    onClick={handleSync} 
-                    disabled={syncMutation.isPending} 
-                    variant="outline"
-                    size="sm"
-                    className="bg-[#151921] border-white/10 hover:bg-white/5 text-muted-foreground"
-                >
-                    <RefreshCw className={`h-3.5 w-3.5 mr-2 ${syncMutation.isPending ? "animate-spin" : ""}`} />
-                    Sync Status
-                </Button>
               </div>
             </div>
 
@@ -77,9 +59,7 @@ export default function HomePage() {
                 <div className="text-center py-12 bg-[#151921] rounded-xl border border-white/5">
                   <Server className="h-10 w-10 mx-auto text-muted-foreground mb-3 opacity-20" />
                   <p className="text-muted-foreground mb-4">No services found.</p>
-                  <Button onClick={handleSync} variant="outline" className="bg-transparent border-white/10">
-                    Sync Now
-                  </Button>
+                  <CreateServiceDialog />
                 </div>
               )}
             </div>

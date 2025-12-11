@@ -5,8 +5,7 @@ import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Play, Square, Lock, Loader2, Globe, Shield, Cpu, Box, Pause, Trash2 } from "lucide-react"
-import type { ServiceStatus, ServiceType } from "@prisma/client"
+import { Play, Square, Lock, Loader2, Shield, Cpu, Box, Trash2 } from "lucide-react"
 import { trpcReact } from "@/lib/trpc/provider"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
@@ -15,12 +14,11 @@ interface ServiceCardProps {
   service: {
     id: string
     name: string
-    status: ServiceStatus
-    type: ServiceType
-    isLocked: boolean
-    networkingType: string
-    railwayServiceId: string | null
+    status: string
+    railwayServiceId: string
     image?: string | null
+    port?: number
+    envVars?: Record<string, string>
     isControlPlane?: boolean
     isProtected?: boolean
     lastDeploymentStatus?: string | null
@@ -33,7 +31,7 @@ interface ServiceCardProps {
   }
 }
 
-const statusConfig: Record<ServiceStatus, { label: string; color: string; icon?: any }> = {
+const statusConfig: Record<string, { label: string; color: string; icon?: any }> = {
   STOPPED: { label: "STOPPED", color: "bg-zinc-800 text-zinc-400 border-zinc-700" },
   PROVISIONING: { label: "PROVISIONING", color: "bg-blue-500/10 text-blue-400 border-blue-500/20" },
   BOOTING: { label: "BOOTING", color: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20" },
@@ -115,11 +113,11 @@ export function ServiceCard({ service }: ServiceCardProps) {
   const isProtected = service.isProtected ?? false
   const canStop = service.status === "ACTIVE" && !isProtected
   const canRemove = (service.status === "ACTIVE" || service.status === "BOOTING") && !!service.railwayServiceId && !isProtected
-  const canDelete = !service.isControlPlane && !service.isLocked
+  const canDelete = !service.isControlPlane
   
   const isProvisioning = service.status === "PROVISIONING"
   const isBooting = service.status === "BOOTING"
-  const isBusy = isProvisioning || isBooting || service.isLocked || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
+  const isBusy = isProvisioning || isBooting || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
 
   // Derived presentation data from live Railway info
   const isControlPlane = service.isControlPlane ?? service.name.toLowerCase().includes("control plane")
@@ -161,11 +159,14 @@ export function ServiceCard({ service }: ServiceCardProps) {
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
               <span>svc_{service.id}</span>
-              <span className="text-zinc-600">•</span>
-              <span className="flex items-center gap-1">
-                {service.networkingType === "PUBLIC_INTERNET" ? <Globe className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-                {service.networkingType === "PUBLIC_INTERNET" ? "Public" : "Private Mesh"}
-              </span>
+              {service.lastDeploymentUrl && (
+                <>
+                  <span className="text-zinc-600">•</span>
+                  <span className="truncate max-w-[200px]" title={service.lastDeploymentUrl}>
+                    {service.lastDeploymentUrl}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -179,7 +180,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
             <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-400"></span>
           </span>}
           {service.status}
-          {service.isLocked && <Lock className="h-3 w-3 ml-1" />}
         </div>
       </div>
 
@@ -299,7 +299,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
             <DialogTitle>Delete Service</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete <strong>{service.name}</strong>? This action cannot be undone.
-              {service.railwayServiceId && " The service will be removed from Railway and the database."}
+              The service will be removed from Railway.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
