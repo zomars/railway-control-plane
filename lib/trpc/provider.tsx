@@ -106,8 +106,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
             retry: retryWithBackoff, // Custom retry with rate limit handling and exponential backoff
           },
           mutations: {
-            // @ts-expect-error - React Query v5 supports returning number from retry for delay, but types may not reflect this
-            retry: retryWithBackoff, // Also handle rate limits in mutations with exponential backoff
+            retry: false, // Mutations should not retry on failure
             onError: (error: any) => {
               // Display error toast for all mutation errors
               toast.error(error?.message || "An error occurred")
