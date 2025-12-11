@@ -571,6 +571,76 @@ export class RailwayServiceManager {
   }
 
   /**
+   * Build a user-friendly error message from Railway API error
+   * Also logs full error details to console for debugging
+   */
+  private buildRailwayErrorMessage(error: any, context: string): string {
+    const graphqlError = error?.response?.errors?.[0]
+    const message = graphqlError?.message || error?.message || "Unknown error"
+    // TraceId can be in extensions or directly on the error object
+    const traceId = graphqlError?.traceId || graphqlError?.extensions?.traceId
+    const statusCode = error?.response?.status || error?.status
+    
+    // Log full error details for debugging
+    const requestQuery = error?.request?.query || error?.request?.document
+    const requestVariables = error?.request?.variables
+    const rawHeaders = error?.response?.headers
+    const responseHeaders = rawHeaders
+      ? (rawHeaders instanceof Headers 
+          ? Object.fromEntries(rawHeaders.entries())
+          : rawHeaders)
+      : null
+    
+    console.error(`[v0] ${context}:`, {
+      message,
+      traceId,
+      statusCode,
+      graphqlError: graphqlError ? {
+        message: graphqlError.message,
+        traceId: graphqlError.traceId,
+        extensions: graphqlError.extensions,
+        path: graphqlError.path,
+      } : null,
+      response: error?.response ? {
+        status: error.response.status,
+        statusText: error.response.statusText,
+        errors: error.response.errors,
+        headers: responseHeaders,
+      } : null,
+      request: requestQuery || requestVariables ? {
+        query: requestQuery,
+        variables: requestVariables,
+      } : null,
+    })
+    
+    // Handle generic Railway errors
+    if (message === "Problem processing request" || message.toLowerCase().includes("problem processing")) {
+      const details: string[] = []
+      if (traceId) details.push(`Trace ID: ${traceId}`)
+      if (statusCode) details.push(`Status: ${statusCode}`)
+      const detailStr = details.length > 0 ? ` (${details.join(", ")})` : ""
+      
+      // 400 errors usually mean the query is invalid or service doesn't support it
+      if (statusCode === 400) {
+        return `${context}. Railway API rejected the request - the service may not support this query or the service ID may be invalid.${detailStr}`
+      }
+      
+      return `${context}. The service may not exist or there may be a temporary API issue.${detailStr}`
+    }
+    
+    // Build error message with context
+    let errorMsg = message
+    if (traceId || statusCode) {
+      const details: string[] = []
+      if (traceId) details.push(`Trace ID: ${traceId}`)
+      if (statusCode) details.push(`Status: ${statusCode}`)
+      errorMsg += ` (${details.join(", ")})`
+    }
+    
+    return errorMsg
+  }
+
+  /**
    * Check if an error indicates the service was not found
    */
   private isServiceNotFoundError(error: any): boolean {
@@ -738,41 +808,17 @@ export class RailwayServiceManager {
             source: fallbackResponse.service.source,
           }
         } catch (fallbackError: any) {
-          // Check if service not found - return null for that case
           if (this.isServiceNotFoundError(fallbackError)) {
             return null
           }
-          
-          // For other errors, throw with user-friendly message
-          let errorMessage = `Failed to fetch service details`
-          
-          // Extract Railway API error message
-          if (fallbackError?.response?.errors?.[0]?.message) {
-            errorMessage = fallbackError.response.errors[0].message
-          } else if (fallbackError?.message) {
-            errorMessage = fallbackError.message
-          }
-          
-          throw new Error(errorMessage)
+          throw new Error(this.buildRailwayErrorMessage(fallbackError, `Failed to fetch service details for ${serviceId}`))
         }
       }
       
-      // Check if service not found - return null for that case
       if (this.isServiceNotFoundError(error)) {
         return null
       }
-      
-      // For other errors, throw with user-friendly message
-      let errorMessage = `Failed to fetch service details`
-      
-      // Extract Railway API error message
-      if (error?.response?.errors?.[0]?.message) {
-        errorMessage = error.response.errors[0].message
-      } else if (error?.message) {
-        errorMessage = error.message
-      }
-      
-      throw new Error(errorMessage)
+      throw new Error(this.buildRailwayErrorMessage(error, `Failed to fetch service details for ${serviceId}`))
     }
   }
 
