@@ -6,7 +6,7 @@ import { operationLocks } from "@/lib/railway/locks"
 
 /**
  * Get protected service IDs from environment variables
- * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated) and RAILWAY_SERVICE_ID (single, for backward compatibility)
+ * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated)
  */
 function getProtectedServiceIds(): Set<string> {
   const ids = new Set<string>()
@@ -19,12 +19,6 @@ function getProtectedServiceIds(): Set<string> {
       .map((id) => id.trim())
       .filter((id) => id.length > 0)
       .forEach((id) => ids.add(id))
-  }
-
-  // Also include RAILWAY_SERVICE_ID for backward compatibility
-  const serviceId = process.env.RAILWAY_SERVICE_ID
-  if (serviceId) {
-    ids.add(serviceId.trim())
   }
 
   return ids

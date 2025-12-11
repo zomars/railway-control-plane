@@ -57,7 +57,7 @@ export class RailwayServiceManager {
 
     if (protectedIds.size === 0) {
       throw new Error(
-        "RAILWAY_PROTECTED_SERVICE_IDS or RAILWAY_SERVICE_ID environment variable is required (for suicide prevention)",
+        "RAILWAY_PROTECTED_SERVICE_IDS environment variable is required (for suicide prevention)",
       )
     }
 
@@ -67,7 +67,7 @@ export class RailwayServiceManager {
 
   /**
    * Get protected service IDs from environment variables
-   * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated) and RAILWAY_SERVICE_ID (single, for backward compatibility)
+   * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated)
    */
   private getProtectedServiceIds(): Set<string> {
     const ids = new Set<string>()
@@ -80,12 +80,6 @@ export class RailwayServiceManager {
         .map((id) => id.trim())
         .filter((id) => id.length > 0)
         .forEach((id) => ids.add(id))
-    }
-
-    // Also include RAILWAY_SERVICE_ID for backward compatibility
-    const serviceId = process.env.RAILWAY_SERVICE_ID
-    if (serviceId) {
-      ids.add(serviceId.trim())
     }
 
     return ids
@@ -573,138 +567,6 @@ export class RailwayServiceManager {
     } catch (error) {
       console.error(`[v0] Failed to get service status for ${serviceId}:`, error)
       return null
-    }
-  }
-
-  /**
-   * Batch fetch variables for multiple services in a single GraphQL query
-   * Uses GraphQL aliasing to query multiple services at once
-   */
-  async getVariablesForServices(
-    serviceIds: string[],
-    environmentId: string,
-  ): Promise<Record<string, Record<string, string>>> {
-    if (serviceIds.length === 0) {
-      return {}
-    }
-
-    // Build a query with aliases for each service
-    // GraphQL aliases allow us to query the same field multiple times with different arguments
-    const aliases = serviceIds.map((id, index) => {
-      // Sanitize service ID for use as GraphQL alias (alphanumeric and underscore only)
-      const alias = `vars${index}`
-      return `${alias}: variables(projectId: $projectId, serviceId: $serviceId${index}, environmentId: $environmentId) {
-        name
-        value
-      }`
-    })
-
-    const query = `
-      query GetVariablesForServices(
-        $projectId: String!
-        ${serviceIds.map((_, index) => `$serviceId${index}: String!`).join(", ")}
-        $environmentId: String!
-      ) {
-        ${aliases.join("\n        ")}
-      }
-    `
-
-    // Build variables object
-    const variables: Record<string, string> = { projectId: this.projectId, environmentId }
-    serviceIds.forEach((id, index) => {
-      variables[`serviceId${index}`] = id
-    })
-
-    const response = await this.withRetry(async () => {
-      return await this.client.request<Record<string, ServiceVariable[]>>(query, variables)
-    })
-
-    // Map the aliased responses back to service IDs
-    const result: Record<string, Record<string, string>> = {}
-    serviceIds.forEach((serviceId, index) => {
-      const alias = `vars${index}`
-      const serviceVariables = response[alias] || []
-      const variablesMap: Record<string, string> = {}
-      serviceVariables.forEach((v) => {
-        variablesMap[v.name] = v.value
-      })
-      result[serviceId] = variablesMap
-    })
-
-    return result
-  }
-
-  /**
-   * Get service source configuration (image, repo, etc.)
-   * Checks service instance source first (environment-specific), then falls back to service-level source
-   */
-  async getServiceSource(serviceId: string, environmentId: string): Promise<ServiceSource | null> {
-    const query = `
-      query GetServiceSource($serviceId: String!, $environmentId: String!) {
-        service(id: $serviceId) {
-          id
-          source {
-            type
-            image
-            repo
-            branch
-          }
-        }
-        serviceInstance(serviceId: $serviceId, environmentId: $environmentId) {
-          source {
-            type
-            image
-            repo
-            branch
-          }
-        }
-      }
-    `
-
-    try {
-      const response = await this.client.request<{
-        service: {
-          id: string
-          source: ServiceSource | null
-        }
-        serviceInstance: {
-          source: ServiceSource | null
-        } | null
-      }>(query, { serviceId, environmentId })
-
-      // Prefer service instance source (environment-specific) over service-level source
-      return response.serviceInstance?.source ?? response.service.source
-    } catch (error) {
-      // If serviceInstance query fails (e.g., not supported by API), fall back to service-level source
-      console.warn(`[v0] Failed to get service instance source, falling back to service-level source for ${serviceId}:`, error)
-      
-      // Fallback query for service-level source only
-      const fallbackQuery = `
-        query GetServiceSourceFallback($serviceId: String!) {
-          service(id: $serviceId) {
-            id
-            source {
-              type
-              image
-              repo
-              branch
-            }
-          }
-        }
-      `
-      
-      try {
-        const fallbackResponse = await this.client.request<{
-          service: {
-            id: string
-            source: ServiceSource | null
-          }
-        }>(fallbackQuery, { serviceId })
-        return fallbackResponse.service.source
-      } catch (fallbackError) {
-        console.error(`[v0] Failed to get source for service ${serviceId}:`, fallbackError)
-        return null
-      }
     }
   }
 

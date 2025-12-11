@@ -48,7 +48,6 @@ The app queries Railway API on startup and displays all services in your project
 - `RAILWAY_PROJECT_ID`: Your Railway project ID
 - `RAILWAY_ENVIRONMENT_ID`: (Optional) Target environment ID, defaults to "local-env"
 - `RAILWAY_PROTECTED_SERVICE_IDS`: Comma-separated list of service IDs to protect from stop/delete operations (for suicide prevention)
-- `RAILWAY_SERVICE_ID`: This control plane's service ID (for backward compatibility, also included in protected list)
 
 ## Architecture
 
@@ -76,7 +75,7 @@ Services are deployed from Docker container images:
 
 ### Suicide Prevention
 
-The control plane checks protected service IDs before any stop or delete operation to prevent accidentally shutting down critical services. Protected services are defined via the `RAILWAY_PROTECTED_SERVICE_IDS` environment variable (comma-separated list) or `RAILWAY_SERVICE_ID` (for backward compatibility). Any service ID in the protected list will be prevented from being stopped, having deployments removed, or being deleted.
+The control plane checks protected service IDs before any stop or delete operation to prevent accidentally shutting down critical services. Protected services are defined via the `RAILWAY_PROTECTED_SERVICE_IDS` environment variable (comma-separated list). Any service ID in the protected list will be prevented from being stopped, having deployments removed, or being deleted.
 
 ## API Reference
 
