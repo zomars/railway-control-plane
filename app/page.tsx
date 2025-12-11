@@ -3,16 +3,32 @@
 import { ServiceCard } from "@/components/service-card"
 import { CreateServiceDialog } from "@/components/create-service-dialog"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
-import { Shield, Layout, Server } from "lucide-react"
+import { LogOut, Layout, Server } from "lucide-react"
 import { trpcReact } from "@/lib/trpc/provider"
+import { useRouter } from "next/navigation"
 
 export default function HomePage() {
+  const router = useRouter()
+  
   // Polling optimized for Hobby plan limits (1,000/hour, 10/second)
   // 30 second interval = 120 requests/hour per user (well under 1,000/hour limit)
   const { data: services, isLoading } = trpcReact.services.list.useQuery(undefined, {
     refetchInterval: 30000, // Poll every 30 seconds (120 requests/hour per user)
   })
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth", {
+        method: "DELETE",
+      })
+      router.push("/login")
+      router.refresh()
+    } catch (error) {
+      console.error("Logout failed:", error)
+      // Still redirect to login page even if request fails
+      router.push("/login")
+    }
+  }
 
   return (
     <main className="min-h-screen bg-[#0B0E14] text-foreground p-6 font-sans">
@@ -32,10 +48,14 @@ export default function HomePage() {
             </div>
           </div>
           
-          <Badge variant="outline" className="bg-[#10141d] border-green-900/30 text-green-400 gap-1.5 py-1.5 px-3 rounded-full font-mono text-xs">
-            <Shield className="h-3 w-3" />
-            Suicide Prevention: Active
-          </Badge>
+          <Button
+            onClick={handleLogout}
+            variant="outline"
+            className="bg-[#10141d] border-white/10 hover:bg-[#151921] gap-2"
+          >
+            <LogOut className="h-4 w-4" />
+            Logout
+          </Button>
         </div>
 
         <div className="space-y-6">
