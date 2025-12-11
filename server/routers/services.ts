@@ -1,7 +1,6 @@
 import { z } from "zod"
 import { router, publicProcedure } from "../trpc"
 import { TRPCError } from "@trpc/server"
-import { railwayCache } from "@/lib/railway/cache"
 import { operationLocks } from "@/lib/railway/locks"
 
 /**
@@ -51,17 +50,10 @@ function mapDeploymentStatus(status: string | null | undefined): string {
 
 export const servicesRouter = router({
   list: publicProcedure.query(async ({ ctx }) => {
-    // Use cached Railway services with stale-while-revalidate
     const projectId = process.env.RAILWAY_PROJECT_ID || "default"
     const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
     
-    // Optimized cache TTLs for Hobby plan: 1,000 requests/hour, 10 requests/second
-    // Longer TTLs reduce API calls while still keeping data reasonably fresh
-    const railwayServices = await railwayCache.get(
-      `services:${projectId}`,
-      () => ctx.railway.listServices(),
-      30000, // 30 second cache (balances freshness with rate limits)
-    )
+    const railwayServices = await ctx.railway.listServices()
 
     const protectedServiceIds = getProtectedServiceIds()
     const controlPlaneProjectId = process.env.RAILWAY_PROJECT_ID
@@ -70,7 +62,12 @@ export const servicesRouter = router({
     const enrichedServices = railwayServices.map((service) => {
       const latestDeployment = service.deployments.edges[0]?.node
       const deploymentStatus = latestDeployment?.status ?? null
-      const status = mapDeploymentStatus(deploymentStatus)
+      let status = mapDeploymentStatus(deploymentStatus)
+      
+      // Override status to "BOOTING" when lastDeploymentStatus is "INITIALIZING"
+      if (deploymentStatus === "INITIALIZING") {
+        status = "BOOTING"
+      }
 
       // Source is now included in service from listServices
       const source = service.source
@@ -187,10 +184,6 @@ export const servicesRouter = router({
         railwayEnvId,
       )
 
-      // Invalidate cache
-      railwayCache.invalidatePattern(`services:${projectId}`)
-      railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
-
       return {
         id: railwayServiceId,
         railwayServiceId,
@@ -226,11 +219,6 @@ export const servicesRouter = router({
 
       try {
         await ctx.railway.startService(railwayServiceId, railwayEnvId)
-
-        // Invalidate cache
-        railwayCache.invalidatePattern(`service:${railwayServiceId}`)
-        railwayCache.invalidatePattern("services:")
-        railwayCache.invalidatePattern(`variables:${projectId}`)
 
         return { success: true }
       } catch (error) {
@@ -301,11 +289,6 @@ export const servicesRouter = router({
 
         await ctx.railway.deployService(railwayServiceId, image, railwayEnvId)
 
-        // Invalidate cache
-        railwayCache.invalidatePattern(`service:${railwayServiceId}`)
-        railwayCache.invalidatePattern("services:")
-        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
-
         return { success: true }
       } catch (error) {
         operationLocks.release(railwayServiceId, "deploy")
@@ -337,31 +320,27 @@ export const servicesRouter = router({
       }
 
       try {
-        // Try to get deployment ID from cached service list first (avoids unnecessary getServiceDetails call)
+        // Try to get deployment ID from service list first (avoids unnecessary getServiceDetails call)
         let deploymentId: string | null = null
         
-        // Get cached Railway services (raw data from Railway API)
-        const cachedServices = await railwayCache.get(
-          `services:${projectId}`,
-          () => ctx.railway.listServices(),
-          30000,
-        )
+        // Get Railway services (raw data from Railway API)
+        const services = await ctx.railway.listServices()
         
-        const cachedService = cachedServices.find(svc => svc.id === railwayServiceId)
-        if (cachedService) {
-          // Extract deployment ID from cached service data
-          const latestDeployment = cachedService.deployments.edges[0]?.node
+        const service = services.find(svc => svc.id === railwayServiceId)
+        if (service) {
+          // Extract deployment ID from service data
+          const latestDeployment = service.deployments.edges[0]?.node
           const activeStatuses = ["SUCCESS", "BUILDING", "DEPLOYING"]
           
           if (latestDeployment && 
               latestDeployment.environmentId === railwayEnvId &&
               activeStatuses.includes(latestDeployment.status)) {
-            // Use deployment ID from cached list if service is active
+            // Use deployment ID from list if service is active
             deploymentId = latestDeployment.id
           }
         }
 
-        // Fall back to getServiceDetails if deployment ID not available in cache
+        // Fall back to getServiceDetails if deployment ID not available
         if (!deploymentId) {
           const details = await ctx.railway.getServiceDetails(railwayServiceId, railwayEnvId)
 
@@ -404,11 +383,6 @@ export const servicesRouter = router({
         // Remove deployment (works for both ACTIVE and BOOTING states)
         await ctx.railway.stopService(railwayServiceId, deploymentId)
 
-        // Invalidate cache
-        railwayCache.invalidatePattern(`service:${railwayServiceId}`)
-        railwayCache.invalidatePattern("services:")
-        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
-
         return { success: true }
       } catch (error) {
         operationLocks.release(railwayServiceId, "stop")
@@ -434,10 +408,6 @@ export const servicesRouter = router({
 
       // Delete from Railway
       await ctx.railway.deleteService(railwayServiceId)
-
-      // Invalidate cache
-      railwayCache.invalidatePattern(`service:${railwayServiceId}`)
-      railwayCache.invalidatePattern("services:")
 
       return { success: true }
     }),

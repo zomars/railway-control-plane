@@ -45,21 +45,17 @@ export function useServiceMutations(service: Service, onDeleteSuccess?: () => vo
     onSuccess: async () => {
       // Invalidate to trigger immediate refetch
       await utils.services.list.invalidate(undefined, { refetchType: 'active' })
+      await utils.services.list.refetch()
+      toast.success(`${optimisticStatus} ${service.name}`)
     },
   })
 
   const startMutation = trpcReact.services.start.useMutation({
     ...createOptimisticStatusUpdate("BOOTING"),
-    onSuccess: async () => {
-      toast.success(`Starting ${service.name}`)
-    },
   })
 
   const stopMutation = trpcReact.services.stop.useMutation({
     ...createOptimisticStatusUpdate("STOPPING"),
-    onSuccess: async () => {
-      toast.success(`Stopped ${service.name}`)
-    },
   })
 
   const deleteMutation = trpcReact.services.delete.useMutation({

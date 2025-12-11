@@ -18,7 +18,6 @@
 - **Communication**: tRPC (End-to-end type safety between Dashboard and Backend)
 - **State Management**: TanStack Query (React Query)
 - **API Client**: `graphql-request` (interacting with `https://backboard.railway.app/graphql/v2`)
-- **Caching**: In-memory cache for performance optimization (not persistence)
 
 ## 3. Data Architecture: Stateless Control Plane
 
@@ -29,13 +28,6 @@ The Control Plane is **stateless** - it does not maintain a persistent database.
 - Services are discovered by querying Railway's GraphQL API (`listServices()`)
 - Service metadata (name, image, environment variables, deployment status) is fetched directly from Railway
 - No local database synchronization required - Railway API provides real-time state
-
-### Caching Strategy
-
-- **In-memory cache** (`lib/railway/cache.ts`) is used for performance optimization
-- Cache TTL: 5-10 seconds for service lists and details
-- Cache invalidation on mutations (create, start, stop, delete)
-- Cache is ephemeral and does not persist across restarts
 
 ### Service State Tracking
 
@@ -97,7 +89,7 @@ The `RailwayServiceManager` class handles all Railway API interactions.
 
 - **`listServices()`**: Queries Railway project to get all services
 - **`getServiceDetails()`**: Fetches service metadata, source (image), and environment variables
-- **Real-time sync**: Services are queried on-demand with caching for performance
+- **Real-time sync**: Services are queried on-demand from Railway API
 - **No drift issues**: Railway API is always authoritative
 
 ### C. Docker Image Deployment

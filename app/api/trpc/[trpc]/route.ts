@@ -18,7 +18,7 @@ const handler = (req: Request) =>
         // stale-while-revalidate: time stale data can be served while revalidating (1 second)
         return {
           headers: {
-            'Cache-Control': 's-maxage=20, stale-while-revalidate=1',
+            'Cache-Control': 's-maxage=20, stale-while-revalidate=20',
           },
         };
       }

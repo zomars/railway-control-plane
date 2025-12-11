@@ -98,8 +98,6 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
         defaultOptions: {
           queries: {
             // Optimized for Hobby plan: 1,000 requests/hour, 10 requests/second
-            staleTime: 20000, // Consider data stale after 20 seconds (reduces unnecessary refetches)
-            refetchInterval: 30000, // Poll every 30 seconds when tab is visible (120 requests/hour per user)
             refetchIntervalInBackground: false, // Don't poll in background
             refetchOnWindowFocus: true, // Refetch when window regains focus (user-initiated)
             // @ts-expect-error - React Query v5 supports returning number from retry for delay, but types may not reflect this
