@@ -256,6 +256,9 @@ export class RailwayServiceManager {
   async deployService(serviceId: string, image: string, environmentId: string): Promise<void> {
     console.log(`[v0] Deploying service ${serviceId} with image ${image}`)
     
+    // CRITICAL: Prevent control plane suicide
+    this.preventSuicide(serviceId, "deploy")
+
     try {
       // First, try to connect the image source if not already connected
       try {
