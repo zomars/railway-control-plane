@@ -1,5 +1,5 @@
 import { GraphQLClient } from "graphql-request"
-import type { RequestDocument, VariablesAndRequestHeadersArgs, RequestOptions } from "graphql-request"
+import type { RequestDocument, RequestOptions } from "graphql-request"
 
 /**
  * Simple rate limiter to prevent exceeding Hobby plan limits (10 requests/second)
@@ -49,6 +49,52 @@ class RateLimiter {
 // Global rate limiter instance (shared across all requests)
 const rateLimiter = new RateLimiter(9) // 9 requests/second to stay under 10/second limit
 
+/**
+ * Global error handler for Railway GraphQL API errors
+ * Extracts and logs full error details including GraphQL error information
+ */
+function handleGraphQLError(error: any): void {
+  const graphqlError = error?.response?.errors?.[0]
+  const message = graphqlError?.message || error?.message || "Unknown error"
+  const traceId = graphqlError?.traceId || graphqlError?.extensions?.traceId
+  const statusCode = error?.response?.status || error?.status
+  
+  // Extract request details
+  const requestQuery = error?.request?.query || error?.request?.document
+  const requestVariables = error?.request?.variables
+  
+  // Extract response headers
+  const rawHeaders = error?.response?.headers
+  const responseHeaders = rawHeaders
+    ? (rawHeaders instanceof Headers
+        ? Object.fromEntries(rawHeaders.entries())
+        : rawHeaders)
+    : null
+  
+  // Log full error details for debugging
+  console.error(`[Railway GraphQL Error]:`, {
+    message,
+    traceId,
+    statusCode,
+    graphqlError: graphqlError ? {
+      message: graphqlError.message,
+      traceId: graphqlError.traceId,
+      extensions: graphqlError.extensions,
+      path: graphqlError.path,
+    } : null,
+    response: error?.response ? {
+      status: error.response.status,
+      statusText: error.response.statusText,
+      errors: error.response.errors,
+      headers: responseHeaders,
+    } : null,
+    request: requestQuery || requestVariables ? {
+      query: requestQuery,
+      variables: requestVariables,
+    } : null,
+  })
+}
+
 export function createRailwayClient() {
   const token = process.env.RAILWAY_API_TOKEN
 
@@ -71,26 +117,37 @@ export function createRailwayClient() {
   const proxiedClient = new Proxy(client, {
     get(target, prop) {
       if (prop === "request") {
-        // Return a rate-limited version of request
-        return async function<T = any, V extends object = object>(
-          documentOrOptions: RequestDocument | RequestOptions<T, V>,
-          ...variablesAndRequestHeaders: VariablesAndRequestHeadersArgs<V>
+        // Return a rate-limited version of request with global error handling
+        return async function<T = any, V = any>(
+          documentOrOptions: any,
+          ...args: any[]
         ): Promise<T> {
           await rateLimiter.acquire()
-          // Handle both overloads: (document, ...args) and (options)
-          // Check if documentOrOptions is an object before using 'in' operator
-          const isObject = documentOrOptions !== null && typeof documentOrOptions === "object"
-          const isOptionsFormat = isObject && "document" in documentOrOptions
-          
-          if (isOptionsFormat) {
-            // Options object format
-            return originalRequest<T, V>(documentOrOptions as RequestOptions<T, V>)
-          } else {
-            // Document + variables format (string or other)
-            return originalRequest<T, V>(
-              documentOrOptions as RequestDocument,
-              ...variablesAndRequestHeaders
-            )
+          try {
+            // Handle both overloads: (document, ...args) and (options)
+            // Check if documentOrOptions is an object before using 'in' operator
+            const isObject = documentOrOptions !== null && typeof documentOrOptions === "object"
+            const isOptionsFormat = isObject && "document" in documentOrOptions
+            
+            if (isOptionsFormat) {
+              // Options object format
+              return await originalRequest(documentOrOptions)
+            } else {
+              // Document + variables format (string or other)
+              // Handle variables and optional headers
+              if (args.length === 0) {
+                return await originalRequest(documentOrOptions)
+              } else if (args.length === 1) {
+                return await originalRequest(documentOrOptions, args[0])
+              } else {
+                return await originalRequest(documentOrOptions, args[0], args[1])
+              }
+            }
+          } catch (error) {
+            // Global error handler logs all GraphQL errors with full details
+            handleGraphQLError(error)
+            // Re-throw so callers can still handle errors if needed
+            throw error
           }
         }
       }

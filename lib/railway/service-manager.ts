@@ -297,7 +297,6 @@ export class RailwayServiceManager {
 
       return serviceId
     } catch (error) {
-      console.error(`[v0] Failed to create service ${name}:`, error)
       throw error
     }
   }
@@ -332,7 +331,6 @@ export class RailwayServiceManager {
       })
       console.log(`[v0] Variables upserted for service ${serviceId}`)
     } catch (error) {
-      console.error(`[v0] Failed to upsert variables for service ${serviceId}:`, error)
       throw error
     }
   }
@@ -373,8 +371,6 @@ export class RailwayServiceManager {
       })
       console.log(`[v0] Image ${image} connected to service ${serviceId}`)
     } catch (error: any) {
-      console.error(`[v0] Failed to connect image to service ${serviceId}:`, error)
-      
       // Extract meaningful error message from Railway API response
       let errorMessage = `Failed to connect image "${image}" to service`
       
@@ -387,7 +383,7 @@ export class RailwayServiceManager {
         errorMessage = error.message
       }
       
-      // Check for common image-related errors
+      // Check for common image-related errors and provide user-friendly messages
       const errorStr = JSON.stringify(error).toLowerCase()
       if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
         throw new Error(`Image "${image}" not found. Please verify the image exists in the registry and is accessible. ${errorMessage}`)
@@ -457,7 +453,6 @@ export class RailwayServiceManager {
       await this.client.request(deployMutation, { serviceId, environmentId })
       console.log(`[v0] Service ${serviceId} deploy initiated with image ${image}`)
     } catch (error) {
-      console.error(`[v0] Failed to deploy service ${serviceId}:`, error)
       throw error
     }
   }
@@ -474,13 +469,8 @@ export class RailwayServiceManager {
       }
     `
 
-    try {
-      await this.client.request(mutation, { serviceId })
-      console.log(`[v0] Service ${serviceId} redeploy initiated`)
-    } catch (error) {
-      console.error(`[v0] Failed to start service ${serviceId}:`, error)
-      throw error
-    }
+    await this.client.request(mutation, { serviceId })
+    console.log(`[v0] Service ${serviceId} redeploy initiated`)
   }
 
   /**
@@ -498,13 +488,8 @@ export class RailwayServiceManager {
       }
     `
 
-    try {
-      await this.client.request(mutation, { id: deploymentId })
-      console.log(`[v0] Service ${serviceId} stopped successfully`)
-    } catch (error) {
-      console.error(`[v0] Failed to stop service ${serviceId}:`, error)
-      throw error
-    }
+    await this.client.request(mutation, { id: deploymentId })
+    console.log(`[v0] Service ${serviceId} stopped successfully`)
   }
 
   /**
@@ -543,80 +528,10 @@ export class RailwayServiceManager {
         serviceId: response.service.id,
       }
     } catch (error) {
-      console.error(`[v0] Failed to get service status for ${serviceId}:`, error)
       return null
     }
   }
 
-  /**
-   * Build a user-friendly error message from Railway API error
-   * Also logs full error details to console for debugging
-   */
-  private buildRailwayErrorMessage(error: any, context: string): string {
-    const graphqlError = error?.response?.errors?.[0]
-    const message = graphqlError?.message || error?.message || "Unknown error"
-    // TraceId can be in extensions or directly on the error object
-    const traceId = graphqlError?.traceId || graphqlError?.extensions?.traceId
-    const statusCode = error?.response?.status || error?.status
-    
-    // Log full error details for debugging
-    const requestQuery = error?.request?.query || error?.request?.document
-    const requestVariables = error?.request?.variables
-    const rawHeaders = error?.response?.headers
-    const responseHeaders = rawHeaders
-      ? (rawHeaders instanceof Headers 
-          ? Object.fromEntries(rawHeaders.entries())
-          : rawHeaders)
-      : null
-    
-    console.error(`[v0] ${context}:`, {
-      message,
-      traceId,
-      statusCode,
-      graphqlError: graphqlError ? {
-        message: graphqlError.message,
-        traceId: graphqlError.traceId,
-        extensions: graphqlError.extensions,
-        path: graphqlError.path,
-      } : null,
-      response: error?.response ? {
-        status: error.response.status,
-        statusText: error.response.statusText,
-        errors: error.response.errors,
-        headers: responseHeaders,
-      } : null,
-      request: requestQuery || requestVariables ? {
-        query: requestQuery,
-        variables: requestVariables,
-      } : null,
-    })
-    
-    // Handle generic Railway errors
-    if (message === "Problem processing request" || message.toLowerCase().includes("problem processing")) {
-      const details: string[] = []
-      if (traceId) details.push(`Trace ID: ${traceId}`)
-      if (statusCode) details.push(`Status: ${statusCode}`)
-      const detailStr = details.length > 0 ? ` (${details.join(", ")})` : ""
-      
-      // 400 errors usually mean the query is invalid or service doesn't support it
-      if (statusCode === 400) {
-        return `${context}. Railway API rejected the request - the service may not support this query or the service ID may be invalid.${detailStr}`
-      }
-      
-      return `${context}. The service may not exist or there may be a temporary API issue.${detailStr}`
-    }
-    
-    // Build error message with context
-    let errorMsg = message
-    if (traceId || statusCode) {
-      const details: string[] = []
-      if (traceId) details.push(`Trace ID: ${traceId}`)
-      if (statusCode) details.push(`Status: ${statusCode}`)
-      errorMsg += ` (${details.join(", ")})`
-    }
-    
-    return errorMsg
-  }
 
   /**
    * Check if an error indicates the service was not found
@@ -715,7 +630,7 @@ export class RailwayServiceManager {
       if (this.isServiceNotFoundError(error)) {
         return null
       }
-      throw new Error(this.buildRailwayErrorMessage(error, `Failed to fetch service details for ${serviceId}`))
+      throw error
     }
   }
 
@@ -766,107 +681,6 @@ export class RailwayServiceManager {
 
       return response.project.services.edges.map((edge) => edge.node)
     } catch (error: any) {
-      // Extract detailed error information from Railway API
-      let errorMessage = error?.message || "Unknown error"
-      
-      // GraphQL errors from graphql-request have response.errors array
-      if (error?.response?.errors?.[0]) {
-        const graphqlError = error.response.errors[0]
-        if (graphqlError.message) {
-          errorMessage += ` | Railway API Error: ${graphqlError.message}`
-        }
-        // Check for extensions (often contains additional error details)
-        if (graphqlError.extensions) {
-          const extStr = JSON.stringify(graphqlError.extensions)
-          if (extStr && extStr !== "{}") {
-            errorMessage += ` | Extensions: ${extStr}`
-          }
-        }
-      }
-      
-      // Check for rate limit headers (Railway API provides these)
-      const headers = this.extractHeaders(error)
-      
-      if (Object.keys(headers).length > 0) {
-        const rateLimitHeaders: string[] = []
-        
-        // Check for Retry-After (Railway provides this in seconds)
-        const retryAfter = this.getHeader(headers, "retry-after")
-        if (retryAfter) {
-          rateLimitHeaders.push(`Retry-After: ${retryAfter}s`)
-        }
-        
-        // Check for X-RateLimit-* headers (Railway provides these)
-        const rateLimitLimit = this.getHeader(headers, "x-ratelimit-limit")
-        if (rateLimitLimit) {
-          rateLimitHeaders.push(`Limit: ${rateLimitLimit}`)
-        }
-        const rateLimitRemaining = this.getHeader(headers, "x-ratelimit-remaining")
-        if (rateLimitRemaining !== undefined) {
-          rateLimitHeaders.push(`Remaining: ${rateLimitRemaining}`)
-        }
-        const rateLimitReset = this.getHeader(headers, "x-ratelimit-reset")
-        if (rateLimitReset) {
-          // X-RateLimit-Reset is a UNIX timestamp in seconds
-          const resetTimestamp = typeof rateLimitReset === "string" ? parseInt(rateLimitReset, 10) : rateLimitReset
-          if (!isNaN(resetTimestamp)) {
-            const resetDate = new Date(resetTimestamp * 1000)
-            const now = Date.now()
-            const secondsUntilReset = Math.max(0, Math.floor((resetTimestamp * 1000 - now) / 1000))
-            rateLimitHeaders.push(`Resets: ${resetDate.toISOString()} (in ${secondsUntilReset}s)`)
-          }
-        }
-        const rateLimitUsed = this.getHeader(headers, "x-ratelimit-used")
-        if (rateLimitUsed !== undefined) {
-          rateLimitHeaders.push(`Used: ${rateLimitUsed}`)
-        }
-        
-        if (rateLimitHeaders.length > 0) {
-          errorMessage += ` | Rate Limit: ${rateLimitHeaders.join(", ")}`
-        }
-        
-        // Log all headers for debugging
-        const headersStr = JSON.stringify(headers)
-        if (headersStr && headersStr !== "{}") {
-          errorMessage += ` | All Headers: ${headersStr}`
-        }
-      }
-      
-      // Check response body/data for additional error info
-      if (error?.response?.data && typeof error.response.data === "object") {
-        const dataStr = JSON.stringify(error.response.data)
-        if (dataStr && dataStr !== "{}" && !dataStr.includes(errorMessage)) {
-          errorMessage += ` | Response Data: ${dataStr}`
-        }
-      }
-      
-      console.error(`[v0] Failed to list services: ${errorMessage}`)
-      
-      // Log full error structure for debugging (especially to see what Railway sends)
-      try {
-        const errorDump: any = {
-          message: error?.message,
-          status: error?.status || error?.response?.status,
-          code: error?.code,
-          response: {
-            status: error?.response?.status,
-            statusText: error?.response?.statusText,
-            headers: error?.response?.headers || error?.response?.rawHeaders || error?.headers,
-            errors: error?.response?.errors,
-            data: error?.response?.data,
-          },
-          request: error?.request ? {
-            url: error?.request?.url,
-            method: error?.request?.method,
-            headers: error?.request?.headers,
-          } : undefined,
-        }
-        console.error(`[v0] Full error structure:`, JSON.stringify(errorDump, null, 2))
-      } catch (dumpError) {
-        // Fallback to simple stringify if structured dump fails
-        console.error(`[v0] Full error object:`, JSON.stringify(error, null, 2))
-      }
-      
       throw error
     }
   }
@@ -899,7 +713,6 @@ export class RailwayServiceManager {
       await this.client.request(mutation, { id: serviceId })
       console.log(`[v0] Service ${serviceId} deleted successfully`)
     } catch (error) {
-      console.error(`[v0] Failed to delete service ${serviceId}:`, error)
       throw error
     }
   }
