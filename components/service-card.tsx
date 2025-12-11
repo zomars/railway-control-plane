@@ -45,22 +45,50 @@ export function ServiceCard({ service }: ServiceCardProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
 
   const startMutation = trpcReact.services.start.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
+    onMutate: async () => {
+      // Cancel outgoing refetches to avoid overwriting optimistic update
+      await utils.services.list.cancel()
+      
+      // Snapshot previous value for rollback
+      const previous = utils.services.list.getData()
+      
+      // Optimistically update to show BOOTING status immediately
+      utils.services.list.setData(undefined, (old) => {
+        if (!old) return old
+        return old.map((svc) =>
+          svc.id === service.id
+            ? { ...svc, status: "BOOTING" }
+            : svc
+        )
+      })
+      
+      return { previous }
+    },
+    onError: (err, variables, context) => {
+      // Rollback optimistic update on error
+      if (context?.previous) {
+        utils.services.list.setData(undefined, context.previous)
+      }
+    },
+    onSuccess: async () => {
+      // Await invalidate() to ensure refetch is triggered
+      await utils.services.list.invalidate()
       toast.success(`Starting ${service.name}`)
     },
   })
 
   const stopMutation = trpcReact.services.stop.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
+    onSuccess: async () => {
+      // Await invalidate() to ensure refetch is triggered
+      await utils.services.list.invalidate()
       toast.success(`Stopped ${service.name}`)
     },
   })
 
   const deleteMutation = trpcReact.services.delete.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
+    onSuccess: async () => {
+      // Await invalidate() to ensure refetch is triggered
+      await utils.services.list.invalidate()
       toast.success(`Service ${service.name} deleted`)
       setShowDeleteDialog(false)
     },

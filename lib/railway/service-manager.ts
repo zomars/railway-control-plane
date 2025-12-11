@@ -446,19 +446,20 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Start a service by redeploying it (for existing services)
+   * Start a service by deploying it
    */
   async startService(serviceId: string, environmentId: string): Promise<void> {
     console.log(`[v0] Starting service ${serviceId}`)
 
+    // Just call serviceInstanceDeploy directly - no service details needed
     const mutation = `
-      mutation ServiceInstanceRedeploy($serviceId: String!, $environmentId: String!) {
-        serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId)
+      mutation ServiceInstanceDeploy($serviceId: String!, $environmentId: String!) {
+        serviceInstanceDeploy(serviceId: $serviceId, environmentId: $environmentId)
       }
     `
 
     await this.client.request(mutation, { serviceId, environmentId })
-    console.log(`[v0] Service ${serviceId} redeploy initiated`)
+    console.log(`[v0] Service ${serviceId} deploy initiated`)
   }
 
   /**
@@ -480,45 +481,6 @@ export class RailwayServiceManager {
     console.log(`[v0] Service ${serviceId} stopped successfully`)
   }
 
-  /**
-   * Get current deployment status for a service
-   */
-  async getServiceStatus(serviceId: string): Promise<DeploymentStatus | null> {
-    const query = `
-      query GetService($serviceId: String!) {
-        service(id: $serviceId) {
-          id
-          name
-          deployments(first: 1) {
-            edges {
-              node {
-                id
-                status
-              }
-            }
-          }
-        }
-      }
-    `
-
-    try {
-      const response = await this.client.request<{ service: ServiceInfo }>(query, { serviceId })
-
-      if (!response.service.deployments.edges.length) {
-        return null
-      }
-
-      const deployment = response.service.deployments.edges[0].node
-
-      return {
-        id: deployment.id,
-        status: deployment.status,
-        serviceId: response.service.id,
-      }
-    } catch (error) {
-      return null
-    }
-  }
 
 
   /**

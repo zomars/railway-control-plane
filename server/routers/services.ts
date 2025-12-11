@@ -336,10 +336,27 @@ export const servicesRouter = router({
       }
 
       try {
-        // Get active deployment
-        const serviceStatus = await ctx.railway.getServiceStatus(railwayServiceId)
+        // Get service details to find active deployment
+        const details = await ctx.railway.getServiceDetails(railwayServiceId, railwayEnvId)
 
-        if (!serviceStatus) {
+        if (!details) {
+          operationLocks.release(railwayServiceId, "stop")
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "Service not found",
+          })
+        }
+
+        // Find active deployment
+        const activeStatuses = ["SUCCESS", "BUILDING", "DEPLOYING"]
+        const activeDeployment = details.service.deployments.edges
+          .map(edge => edge.node)
+          .find(deployment => 
+            deployment.environmentId === railwayEnvId && 
+            activeStatuses.includes(deployment.status)
+          )
+
+        if (!activeDeployment) {
           operationLocks.release(railwayServiceId, "stop")
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
@@ -348,7 +365,7 @@ export const servicesRouter = router({
         }
 
         // Remove deployment (works for both ACTIVE and BOOTING states)
-        await ctx.railway.stopService(railwayServiceId, serviceStatus.id)
+        await ctx.railway.stopService(railwayServiceId, activeDeployment.id)
 
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)

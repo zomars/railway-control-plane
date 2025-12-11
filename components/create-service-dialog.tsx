@@ -45,8 +45,9 @@ export function CreateServiceDialog() {
   })
 
   const createMutation = trpcReact.services.create.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
+    onSuccess: async () => {
+      // Await invalidate() to ensure refetch is triggered
+      await utils.services.list.invalidate()
       setOpen(false)
       form.reset()
       toast.success("Service created")
