@@ -6,9 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Play, Square, Lock, Loader2, Shield, Cpu, Box, Trash2 } from "lucide-react"
-import { trpcReact } from "@/lib/trpc/provider"
 import { cn } from "@/lib/utils"
-import { toast } from "sonner"
+import { useServiceMutations } from "@/hooks/use-service-mutations"
 
 interface ServiceCardProps {
   service: {
@@ -41,70 +40,12 @@ const statusConfig: Record<string, { label: string; color: string; icon?: any }>
 }
 
 export function ServiceCard({ service }: ServiceCardProps) {
-  const utils = trpcReact.useUtils()
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
-
-  const startMutation = trpcReact.services.start.useMutation({
-    onMutate: async () => {
-      // Cancel outgoing refetches to avoid overwriting optimistic update
-      await utils.services.list.cancel()
-      
-      // Snapshot previous value for rollback
-      const previous = utils.services.list.getData()
-      
-      // Optimistically update to show BOOTING status immediately
-      utils.services.list.setData(undefined, (old) => {
-        if (!old) return old
-        return old.map((svc) =>
-          svc.id === service.id
-            ? { ...svc, status: "BOOTING" }
-            : svc
-        )
-      })
-      
-      return { previous }
-    },
-    onError: (err, variables, context) => {
-      // Rollback optimistic update on error
-      if (context?.previous) {
-        utils.services.list.setData(undefined, context.previous)
-      }
-    },
-    onSuccess: async () => {
-      // Await invalidate() to ensure refetch is triggered
-      await utils.services.list.invalidate()
-      toast.success(`Starting ${service.name}`)
-    },
-  })
-
-  const stopMutation = trpcReact.services.stop.useMutation({
-    onSuccess: async () => {
-      // Await invalidate() to ensure refetch is triggered
-      await utils.services.list.invalidate()
-      toast.success(`Stopped ${service.name}`)
-    },
-  })
-
-  const deleteMutation = trpcReact.services.delete.useMutation({
-    onSuccess: async () => {
-      // Await invalidate() to ensure refetch is triggered
-      await utils.services.list.invalidate()
-      toast.success(`Service ${service.name} deleted`)
-      setShowDeleteDialog(false)
-    },
-  })
-
-  const handleStart = () => {
-    startMutation.mutate({ id: service.id })
-  }
-
-  const handleStop = () => {
-    stopMutation.mutate({ id: service.id })
-  }
-
-  const handleDelete = () => {
-    deleteMutation.mutate({ id: service.id })
-  }
+  
+  const { start: startMutation, stop: stopMutation, delete: deleteMutation } = useServiceMutations(
+    service,
+    () => setShowDeleteDialog(false)
+  )
 
   // Permission Logic
   const canStart = 
@@ -210,7 +151,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
         <div className="flex gap-2">
            {canStart && (
              <Button
-                onClick={handleStart}
+                onClick={() => startMutation.mutate()}
                 disabled={isBusy || startMutation.isPending}
                 size="sm"
                 className="bg-white text-black hover:bg-zinc-200 h-9 px-4 font-medium"
@@ -236,7 +177,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
              <>
                {canStop && (
                   <Button
-                    onClick={handleStop}
+                    onClick={() => stopMutation.mutate()}
                     disabled={isBusy}
                     size="sm"
                     variant="outline"
@@ -287,7 +228,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
             </Button>
             <Button
               variant="destructive"
-              onClick={handleDelete}
+              onClick={() => deleteMutation.mutate()}
               disabled={deleteMutation.isPending}
             >
               {deleteMutation.isPending ? (
