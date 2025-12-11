@@ -129,11 +129,18 @@ export class RailwayServiceManager {
         const value = rawHeaders[i + 1]
         if (key) headers[key.toLowerCase()] = value
       }
-    } else if (typeof rawHeaders === "object") {
+    } else if (typeof rawHeaders === "object" && rawHeaders !== null) {
       // Plain object - normalize keys to lowercase for case-insensitive lookup
-      Object.keys(rawHeaders).forEach(key => {
-        headers[key.toLowerCase()] = rawHeaders[key]
-      })
+      // Note: typeof null === "object" in JavaScript, so we need explicit null check
+      try {
+        Object.keys(rawHeaders).forEach(key => {
+          headers[key.toLowerCase()] = rawHeaders[key]
+        })
+      } catch (e) {
+        // If Object.keys fails (e.g., rawHeaders is a DOM Document or other non-plain object),
+        // just return empty headers object
+        console.warn("[RailwayServiceManager] Could not extract headers from object:", e)
+      }
     }
     
     return headers
@@ -574,8 +581,8 @@ export class RailwayServiceManager {
    */
   async getServiceVariables(serviceId: string, environmentId: string): Promise<Record<string, string>> {
     const query = `
-      query GetServiceVariables($serviceId: String!, $environmentId: String!) {
-        variables(serviceId: $serviceId, environmentId: $environmentId) {
+      query GetServiceVariables($projectId: String!, $serviceId: String!, $environmentId: String!) {
+        variables(projectId: $projectId, serviceId: $serviceId, environmentId: $environmentId) {
           name
           value
         }
@@ -585,7 +592,7 @@ export class RailwayServiceManager {
     try {
       const response = await this.client.request<{
         variables: ServiceVariable[]
-      }>(query, { serviceId, environmentId })
+      }>(query, { projectId: this.projectId, serviceId, environmentId })
 
       const variables: Record<string, string> = {}
       if (response.variables) {
@@ -621,7 +628,7 @@ export class RailwayServiceManager {
     const aliases = serviceIds.map((id, index) => {
       // Sanitize service ID for use as GraphQL alias (alphanumeric and underscore only)
       const alias = `vars${index}`
-      return `${alias}: variables(serviceId: $serviceId${index}, environmentId: $environmentId) {
+      return `${alias}: variables(projectId: $projectId, serviceId: $serviceId${index}, environmentId: $environmentId) {
         name
         value
       }`
@@ -629,6 +636,7 @@ export class RailwayServiceManager {
 
     const query = `
       query GetVariablesForServices(
+        $projectId: String!
         ${serviceIds.map((_, index) => `$serviceId${index}: String!`).join(", ")}
         $environmentId: String!
       ) {
@@ -637,7 +645,7 @@ export class RailwayServiceManager {
     `
 
     // Build variables object
-    const variables: Record<string, string> = { environmentId }
+    const variables: Record<string, string> = { projectId: this.projectId, environmentId }
     serviceIds.forEach((id, index) => {
       variables[`serviceId${index}`] = id
     })
