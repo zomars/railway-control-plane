@@ -271,6 +271,10 @@ export class RailwayServiceManager {
 
     // If image is provided and environmentId is available, connect the image source
     if (image && environmentId) {
+      // Add a small delay to allow Railway to fully initialize the service
+      // This helps avoid race conditions where the service isn't ready for image connection
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      
       try {
         await this.connectImageSource(serviceId, image, environmentId)
         console.log(`[v0] Connected image ${image} to service ${name}`)
@@ -278,8 +282,11 @@ export class RailwayServiceManager {
         // If image connection fails, log the error but don't fail service creation
         // The image can be connected later during deploy, but we should surface the error
         console.warn(`[v0] Failed to connect image to newly created service:`, connectError)
-        // Re-throw with a clearer message so the caller knows the image connection failed
-        throw new Error(`Service created but failed to connect image "${image}": ${connectError.message || connectError}`)
+        // Re-throw with a clearer message that includes the service ID for manual recovery
+        throw new Error(
+          `Service "${name}" (ID: ${serviceId}) was created successfully, but failed to connect image "${image}". ` +
+          `You can manually connect the image later or try again. Error: ${connectError.message || connectError}`
+        )
       }
     }
 
@@ -317,10 +324,39 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Connect a Docker image source to an existing service
+   * Extract all error messages from Railway API error response
    */
-  async connectImageSource(serviceId: string, image: string, environmentId: string): Promise<void> {
-    console.log(`[v0] Connecting image ${image} to service ${serviceId}`)
+  private extractAllRailwayErrors(error: any): string[] {
+    const errors: string[] = []
+    
+    if (error?.response?.errors && Array.isArray(error.response.errors)) {
+      for (const err of error.response.errors) {
+        if (err?.message) {
+          errors.push(err.message)
+        }
+        // Also check for path information which can provide context
+        if (err?.path && Array.isArray(err.path) && err.path.length > 0) {
+          const pathStr = err.path.join(" → ")
+          if (!errors.some(e => e.includes(pathStr))) {
+            errors.push(`${err.message} (at ${pathStr})`)
+          }
+        }
+      }
+    }
+    
+    // If no errors found in response, try to extract from top-level message
+    if (errors.length === 0 && error?.message) {
+      errors.push(error.message)
+    }
+    
+    return errors.length > 0 ? errors : ["Unknown error"]
+  }
+
+  /**
+   * Connect a Docker image source to an existing service with retry logic
+   */
+  async connectImageSource(serviceId: string, image: string, environmentId: string, retryAttempt: number = 0): Promise<void> {
+    console.log(`[v0] Connecting image ${image} to service ${serviceId}${retryAttempt > 0 ? ` (retry ${retryAttempt})` : ''}`)
     
     // Validate image format
     if (!image || image.trim().length === 0) {
@@ -352,20 +388,27 @@ export class RailwayServiceManager {
       })
       console.log(`[v0] Image ${image} connected to service ${serviceId}`)
     } catch (error: any) {
-      // Extract meaningful error message from Railway API response
-      let errorMessage = `Failed to connect image "${image}" to service`
+      // Extract all error messages from Railway API response
+      const allErrors = this.extractAllRailwayErrors(error)
+      const errorMessage = allErrors.length > 1 
+        ? `${allErrors[0]} (${allErrors.length} total errors: ${allErrors.slice(1).join(", ")})`
+        : allErrors[0]
       
-      if (error?.response?.errors) {
-        const railwayError = error.response.errors[0]
-        if (railwayError?.message) {
-          errorMessage = railwayError.message
-        }
-      } else if (error?.message) {
-        errorMessage = error.message
+      // Check if this is a transient error that might benefit from retry
+      const errorStr = JSON.stringify(error).toLowerCase()
+      const isTransientError = errorStr.includes("problem processing request") || 
+                               error?.response?.status === 500 ||
+                               error?.response?.status === 503
+      
+      // Retry logic for transient errors (max 2 retries with exponential backoff)
+      if (isTransientError && retryAttempt < 2) {
+        const delay = Math.min(500 * Math.pow(2, retryAttempt), 2000) // 500ms, 1000ms, 2000ms
+        console.log(`[v0] Transient error detected, retrying in ${delay}ms...`)
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        return this.connectImageSource(serviceId, image, environmentId, retryAttempt + 1)
       }
       
       // Check for common image-related errors and provide user-friendly messages
-      const errorStr = JSON.stringify(error).toLowerCase()
       if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
         throw new Error(`Image "${image}" not found. Please verify the image exists in the registry and is accessible. ${errorMessage}`)
       }
@@ -376,7 +419,7 @@ export class RailwayServiceManager {
         throw new Error(`Invalid image reference "${image}". Please check the format (e.g., "nginx:latest" or "ghcr.io/org/app:tag"). ${errorMessage}`)
       }
       
-      throw new Error(errorMessage)
+      throw new Error(`Failed to connect image "${image}" to service ${serviceId}: ${errorMessage}`)
     }
   }
 
