@@ -684,7 +684,7 @@ export class RailwayServiceManager {
     source: ServiceSource | null
   } | null> {
     const query = `
-      query GetServiceDetails($serviceId: String!, $environmentId: String!) {
+      query GetServiceDetails($serviceId: String!) {
         service(id: $serviceId) {
           id
           name
@@ -710,32 +710,17 @@ export class RailwayServiceManager {
             }
           }
         }
-        serviceInstance(serviceId: $serviceId, environmentId: $environmentId) {
-          source {
-            type
-            image
-            repo
-            branch
-          }
-        }
       }
     `
 
     try {
-      // Fetch service info and service instance source
       const serviceResponse = await this.client.request<{
         service: ServiceInfo & { source: ServiceSource | null }
-        serviceInstance: {
-          source: ServiceSource | null
-        } | null
-      }>(query, { serviceId, environmentId })
+      }>(query, { serviceId })
 
       if (!serviceResponse.service) {
         return null
       }
-
-      // Prefer service instance source (environment-specific) over service-level source
-      const source = serviceResponse.serviceInstance?.source ?? serviceResponse.service.source
 
       return {
         service: {
@@ -746,75 +731,9 @@ export class RailwayServiceManager {
           updatedAt: serviceResponse.service.updatedAt,
           deployments: serviceResponse.service.deployments,
         },
-        source,
+        source: serviceResponse.service.source,
       }
     } catch (error: any) {
-      // If serviceInstance query fails (e.g., not supported by API), try fallback with service-level source only
-      const errorStr = String(error?.message || "").toLowerCase()
-      if (errorStr.includes("serviceinstance") || errorStr.includes("unknown field") || errorStr.includes("cannot query")) {
-        console.warn(`[v0] ServiceInstance query not supported, falling back to service-level source for ${serviceId}`)
-        
-        // Fallback query without serviceInstance
-        const fallbackQuery = `
-          query GetServiceDetailsFallback($serviceId: String!) {
-            service(id: $serviceId) {
-              id
-              name
-              projectId
-              createdAt
-              updatedAt
-              source {
-                type
-                image
-                repo
-                branch
-              }
-              deployments(first: 1) {
-                edges {
-                  node {
-                    id
-                    status
-                    createdAt
-                    updatedAt
-                    url
-                    environmentId
-                  }
-                }
-              }
-            }
-          }
-        `
-        
-        try {
-          const fallbackResponse = await this.withRetry(async () => {
-            return await this.client.request<{
-              service: ServiceInfo & { source: ServiceSource | null }
-            }>(fallbackQuery, { serviceId })
-          })
-
-          if (!fallbackResponse.service) {
-            return null
-          }
-
-          return {
-            service: {
-              id: fallbackResponse.service.id,
-              name: fallbackResponse.service.name,
-              projectId: fallbackResponse.service.projectId,
-              createdAt: fallbackResponse.service.createdAt,
-              updatedAt: fallbackResponse.service.updatedAt,
-              deployments: fallbackResponse.service.deployments,
-            },
-            source: fallbackResponse.service.source,
-          }
-        } catch (fallbackError: any) {
-          if (this.isServiceNotFoundError(fallbackError)) {
-            return null
-          }
-          throw new Error(this.buildRailwayErrorMessage(fallbackError, `Failed to fetch service details for ${serviceId}`))
-        }
-      }
-      
       if (this.isServiceNotFoundError(error)) {
         return null
       }

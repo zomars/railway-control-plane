@@ -204,7 +204,6 @@ export const servicesRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
-      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
       const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Check lock
@@ -224,19 +223,54 @@ export const servicesRouter = router({
       }
 
       try {
-        // Check if service has active deployment
-        const serviceStatus = await ctx.railway.getServiceStatus(railwayServiceId)
-        
-        if (serviceStatus && serviceStatus.status === "SUCCESS") {
-          // Service is already active, just redeploy
-          await ctx.railway.startService(railwayServiceId)
-        } else {
-          // No active deployment, need to deploy
-          // Get service details to find image
+        await ctx.railway.startService(railwayServiceId)
+
+        // Invalidate cache
+        railwayCache.invalidatePattern(`service:${railwayServiceId}`)
+        railwayCache.invalidatePattern("services:")
+        railwayCache.invalidatePattern(`variables:${projectId}`)
+
+        return { success: true }
+      } catch (error) {
+        operationLocks.release(railwayServiceId, "start")
+        throw error
+      }
+    }),
+
+  deploy: publicProcedure
+    .input(z.object({ 
+      id: z.string(),
+      image: z.string().optional()
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const railwayServiceId = input.id
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
+      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
+
+      // Check lock
+      if (operationLocks.isLocked(railwayServiceId, "deploy")) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Service operation already in progress",
+        })
+      }
+
+      // Acquire lock
+      if (!operationLocks.acquire(railwayServiceId, "deploy")) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Service operation already in progress",
+        })
+      }
+
+      try {
+        let image = input.image
+
+        // If image not provided, get it from service details
+        if (!image) {
           const details = await ctx.railway.getServiceDetails(railwayServiceId, railwayEnvId)
           
           // Check if source exists and has an image configured
-          // Source can be IMAGE type (with image field) or other types
           if (!details?.source) {
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
@@ -260,8 +294,10 @@ export const servicesRouter = router({
             })
           }
 
-          await ctx.railway.deployService(railwayServiceId, details.source.image, railwayEnvId)
+          image = details.source.image
         }
+
+        await ctx.railway.deployService(railwayServiceId, image, railwayEnvId)
 
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)
@@ -270,7 +306,7 @@ export const servicesRouter = router({
 
         return { success: true }
       } catch (error) {
-        operationLocks.release(railwayServiceId, "start")
+        operationLocks.release(railwayServiceId, "deploy")
         throw error
       }
     }),
