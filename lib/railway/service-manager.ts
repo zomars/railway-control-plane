@@ -274,31 +274,27 @@ export class RailwayServiceManager {
         }
       }
     `
-    try {
-      const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
-        input,
-      })
-      const serviceId = response.serviceCreate.id
-      console.log(`[v0] Created service ${name} (ID: ${serviceId})`)
+    const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
+      input,
+    })
+    const serviceId = response.serviceCreate.id
+    console.log(`[v0] Created service ${name} (ID: ${serviceId})`)
 
-      // If image is provided and environmentId is available, connect the image source
-      if (image && environmentId) {
-        try {
-          await this.connectImageSource(serviceId, image, environmentId)
-          console.log(`[v0] Connected image ${image} to service ${name}`)
-        } catch (connectError: any) {
-          // If image connection fails, log the error but don't fail service creation
-          // The image can be connected later during deploy, but we should surface the error
-          console.warn(`[v0] Failed to connect image to newly created service:`, connectError)
-          // Re-throw with a clearer message so the caller knows the image connection failed
-          throw new Error(`Service created but failed to connect image "${image}": ${connectError.message || connectError}`)
-        }
+    // If image is provided and environmentId is available, connect the image source
+    if (image && environmentId) {
+      try {
+        await this.connectImageSource(serviceId, image, environmentId)
+        console.log(`[v0] Connected image ${image} to service ${name}`)
+      } catch (connectError: any) {
+        // If image connection fails, log the error but don't fail service creation
+        // The image can be connected later during deploy, but we should surface the error
+        console.warn(`[v0] Failed to connect image to newly created service:`, connectError)
+        // Re-throw with a clearer message so the caller knows the image connection failed
+        throw new Error(`Service created but failed to connect image "${image}": ${connectError.message || connectError}`)
       }
-
-      return serviceId
-    } catch (error) {
-      throw error
     }
+
+    return serviceId
   }
 
   /**
@@ -323,16 +319,12 @@ export class RailwayServiceManager {
       value,
     }))
 
-    try {
-      await this.client.request(mutation, {
-        serviceId,
-        environmentId,
-        variables: variableInputs,
-      })
-      console.log(`[v0] Variables upserted for service ${serviceId}`)
-    } catch (error) {
-      throw error
-    }
+    await this.client.request(mutation, {
+      serviceId,
+      environmentId,
+      variables: variableInputs,
+    })
+    console.log(`[v0] Variables upserted for service ${serviceId}`)
   }
 
   /**
@@ -408,53 +400,49 @@ export class RailwayServiceManager {
     // CRITICAL: Prevent control plane suicide
     this.preventSuicide(serviceId, "deploy")
 
+    // First, try to connect the image source if not already connected
     try {
-      // First, try to connect the image source if not already connected
-      try {
-        await this.connectImageSource(serviceId, image, environmentId)
-      } catch (connectError: any) {
-        // If connection fails, try updating the service instance instead
-        // This handles the case where the source might already be connected but needs updating
-        console.log(`[v0] Connect failed, trying service instance update:`, connectError)
-        const updateMutation = `
-          mutation ServiceInstanceUpdate($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) {
-            serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input) {
-              id
-            }
+      await this.connectImageSource(serviceId, image, environmentId)
+    } catch (connectError: any) {
+      // If connection fails, try updating the service instance instead
+      // This handles the case where the source might already be connected but needs updating
+      console.log(`[v0] Connect failed, trying service instance update:`, connectError)
+      const updateMutation = `
+        mutation ServiceInstanceUpdate($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) {
+          serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input) {
+            id
           }
-        `
-        try {
-          await this.client.request(updateMutation, {
-            serviceId,
-            environmentId,
-            input: {
-              source: {
-                type: "IMAGE",
-                image,
-              },
-            },
-          })
-          console.log(`[v0] Service ${serviceId} image updated to ${image}`)
-        } catch (updateError: any) {
-          // If both fail, this likely means the image doesn't exist or is invalid
-          // Don't proceed with deployment if we can't set the image source
-          const errorMsg = updateError?.message || connectError?.message || "Unknown error"
-          throw new Error(`Failed to connect or update image "${image}" for service. ${errorMsg}`)
-        }
-      }
-
-      // Step 2: Deploy the service
-      const deployMutation = `
-        mutation ServiceInstanceDeploy($serviceId: String!, $environmentId: String!) {
-          serviceInstanceDeploy(serviceId: $serviceId, environmentId: $environmentId)
         }
       `
-
-      await this.client.request(deployMutation, { serviceId, environmentId })
-      console.log(`[v0] Service ${serviceId} deploy initiated with image ${image}`)
-    } catch (error) {
-      throw error
+      try {
+        await this.client.request(updateMutation, {
+          serviceId,
+          environmentId,
+          input: {
+            source: {
+              type: "IMAGE",
+              image,
+            },
+          },
+        })
+        console.log(`[v0] Service ${serviceId} image updated to ${image}`)
+      } catch (updateError: any) {
+        // If both fail, this likely means the image doesn't exist or is invalid
+        // Don't proceed with deployment if we can't set the image source
+        const errorMsg = updateError?.message || connectError?.message || "Unknown error"
+        throw new Error(`Failed to connect or update image "${image}" for service. ${errorMsg}`)
+      }
     }
+
+    // Step 2: Deploy the service
+    const deployMutation = `
+      mutation ServiceInstanceDeploy($serviceId: String!, $environmentId: String!) {
+        serviceInstanceDeploy(serviceId: $serviceId, environmentId: $environmentId)
+      }
+    `
+
+    await this.client.request(deployMutation, { serviceId, environmentId })
+    console.log(`[v0] Service ${serviceId} deploy initiated with image ${image}`)
   }
 
   /**
@@ -668,21 +656,17 @@ export class RailwayServiceManager {
       }
     `
 
-    try {
-      const response = await this.withRetry(async () => {
-        return await this.client.request<{
-          project: {
-            services: {
-              edges: Array<{ node: ServiceInfo }>
-            }
+    const response = await this.withRetry(async () => {
+      return await this.client.request<{
+        project: {
+          services: {
+            edges: Array<{ node: ServiceInfo }>
           }
-        }>(query, { projectId: this.projectId })
-      })
+        }
+      }>(query, { projectId: this.projectId })
+    })
 
-      return response.project.services.edges.map((edge) => edge.node)
-    } catch (error: any) {
-      throw error
-    }
+    return response.project.services.edges.map((edge) => edge.node)
   }
 
   /**
@@ -709,12 +693,8 @@ export class RailwayServiceManager {
       }
     `
 
-    try {
-      await this.client.request(mutation, { id: serviceId })
-      console.log(`[v0] Service ${serviceId} deleted successfully`)
-    } catch (error) {
-      throw error
-    }
+    await this.client.request(mutation, { id: serviceId })
+    console.log(`[v0] Service ${serviceId} deleted successfully`)
   }
 
   async getServiceLogs(deploymentId: string): Promise<string[]> {
