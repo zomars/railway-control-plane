@@ -15,10 +15,10 @@ const handler = (req: Request) =>
       if (allOk && isQuery) {
         // Match React Query config: staleTime=20s, refetchInterval=30s
         // s-maxage: time response is considered fresh (20 seconds)
-        // stale-while-revalidate: time stale data can be served while revalidating (30 seconds)
+        // stale-while-revalidate: time stale data can be served while revalidating (1 second)
         return {
           headers: {
-            'Cache-Control': 's-maxage=20, stale-while-revalidate=30',
+            'Cache-Control': 's-maxage=20, stale-while-revalidate=1',
           },
         };
       }
