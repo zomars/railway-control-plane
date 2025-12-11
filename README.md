@@ -51,7 +51,8 @@ Click the "Sync Services" button in the UI.
 - `DATABASE_URL`: PostgreSQL connection string
 - `RAILWAY_API_TOKEN`: Your Railway API token (from Project Settings)
 - `RAILWAY_PROJECT_ID`: Your Railway project ID
-- `RAILWAY_SERVICE_ID`: This control plane's service ID (for suicide prevention)
+- `RAILWAY_PROTECTED_SERVICE_IDS`: Comma-separated list of service IDs to protect from stop/delete operations (for suicide prevention)
+- `RAILWAY_SERVICE_ID`: This control plane's service ID (for backward compatibility, also included in protected list)
 - `RAILWAY_WEBHOOK_SECRET`: (Optional) Secret for webhook signature verification
 
 ## Architecture
@@ -70,7 +71,7 @@ STOPPED → BOOTING → ACTIVE
 
 ### Suicide Prevention
 
-The control plane checks `RAILWAY_SERVICE_ID` before any stop operation to prevent accidentally shutting down the management system itself.
+The control plane checks protected service IDs before any stop or delete operation to prevent accidentally shutting down critical services. Protected services are defined via the `RAILWAY_PROTECTED_SERVICE_IDS` environment variable (comma-separated list) or `RAILWAY_SERVICE_ID` (for backward compatibility). Any service ID in the protected list will be prevented from being stopped, having deployments removed, or being deleted.
 
 ## API Reference
 
