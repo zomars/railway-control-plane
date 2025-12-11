@@ -271,21 +271,35 @@ export class RailwayServiceManager {
 
     // If image is provided and environmentId is available, connect the image source
     if (image && environmentId) {
-      // Add a small delay to allow Railway to fully initialize the service
+      // Add a delay to allow Railway to fully initialize the service
       // This helps avoid race conditions where the service isn't ready for image connection
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      await new Promise((resolve) => setTimeout(resolve, 1500))
       
       try {
         await this.connectImageSource(serviceId, image, environmentId)
         console.log(`[v0] Connected image ${image} to service ${name}`)
+        
+        // Validate that the image was actually connected
+        await this.validateImageConnection(serviceId, image, environmentId)
+        console.log(`[v0] Image connection validated for service ${name}`)
       } catch (connectError: any) {
-        // If image connection fails, log the error but don't fail service creation
-        // The image can be connected later during deploy, but we should surface the error
-        console.warn(`[v0] Failed to connect image to newly created service:`, connectError)
-        // Re-throw with a clearer message that includes the service ID for manual recovery
+        // If image connection or validation fails, fail the entire create operation
+        // This prevents creating services in a broken state
+        console.error(`[v0] Failed to connect or validate image for service ${name}:`, connectError)
+        
+        // Attempt to clean up the service to avoid orphaned services
+        try {
+          await this.deleteService(serviceId)
+          console.log(`[v0] Cleaned up service ${name} after image connection failure`)
+        } catch (cleanupError: any) {
+          console.warn(`[v0] Failed to cleanup service ${name} after image connection failure:`, cleanupError)
+          // Continue to throw the original error even if cleanup fails
+        }
+        
+        // Re-throw with a clear error message
         throw new Error(
-          `Service "${name}" (ID: ${serviceId}) was created successfully, but failed to connect image "${image}". ` +
-          `You can manually connect the image later or try again. Error: ${connectError.message || connectError}`
+          `Failed to create service "${name}" with image "${image}". ` +
+          `Image connection failed: ${connectError.message || connectError}`
         )
       }
     }
@@ -353,10 +367,10 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Connect a Docker image source to an existing service with retry logic
+   * Connect a Docker image source to an existing service
    */
-  async connectImageSource(serviceId: string, image: string, environmentId: string, retryAttempt: number = 0): Promise<void> {
-    console.log(`[v0] Connecting image ${image} to service ${serviceId}${retryAttempt > 0 ? ` (retry ${retryAttempt})` : ''}`)
+  async connectImageSource(serviceId: string, image: string, environmentId: string): Promise<void> {
+    console.log(`[v0] Connecting image ${image} to service ${serviceId}`)
     
     // Validate image format
     if (!image || image.trim().length === 0) {
@@ -394,19 +408,7 @@ export class RailwayServiceManager {
         ? `${allErrors[0]} (${allErrors.length} total errors: ${allErrors.slice(1).join(", ")})`
         : allErrors[0]
       
-      // Check if this is a transient error that might benefit from retry
       const errorStr = JSON.stringify(error).toLowerCase()
-      const isTransientError = errorStr.includes("problem processing request") || 
-                               error?.response?.status === 500 ||
-                               error?.response?.status === 503
-      
-      // Retry logic for transient errors (max 2 retries with exponential backoff)
-      if (isTransientError && retryAttempt < 2) {
-        const delay = Math.min(500 * Math.pow(2, retryAttempt), 2000) // 500ms, 1000ms, 2000ms
-        console.log(`[v0] Transient error detected, retrying in ${delay}ms...`)
-        await new Promise((resolve) => setTimeout(resolve, delay))
-        return this.connectImageSource(serviceId, image, environmentId, retryAttempt + 1)
-      }
       
       // Check for common image-related errors and provide user-friendly messages
       if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
@@ -421,6 +423,42 @@ export class RailwayServiceManager {
       
       throw new Error(`Failed to connect image "${image}" to service ${serviceId}: ${errorMessage}`)
     }
+  }
+
+  /**
+   * Validate that an image was successfully connected to a service
+   */
+  async validateImageConnection(serviceId: string, expectedImage: string, environmentId?: string): Promise<void> {
+    console.log(`[v0] Validating image connection for service ${serviceId}`)
+    
+    const details = await this.getServiceDetails(serviceId, environmentId || "")
+    if (!details) {
+      throw new Error(`Service ${serviceId} not found - cannot validate image connection`)
+    }
+
+    const connectedImage = details.source?.image
+    if (!connectedImage) {
+      throw new Error(`Image was not connected to service ${serviceId}. Service source is missing or has no image.`)
+    }
+
+    // Compare images (normalize by removing any tag differences if both have tags)
+    // Allow for slight variations in format (e.g., "busybox" vs "busybox:latest")
+    const normalizeImage = (img: string) => {
+      // Remove default :latest tag for comparison
+      return img.replace(/:latest$/, "")
+    }
+
+    const normalizedExpected = normalizeImage(expectedImage)
+    const normalizedConnected = normalizeImage(connectedImage)
+
+    if (normalizedExpected !== normalizedConnected && connectedImage !== expectedImage) {
+      throw new Error(
+        `Image connection validation failed. Expected "${expectedImage}" but service has "${connectedImage}". ` +
+        `The image may not have been connected correctly.`
+      )
+    }
+
+    console.log(`[v0] Image connection validated: service ${serviceId} has image ${connectedImage}`)
   }
 
   /**
