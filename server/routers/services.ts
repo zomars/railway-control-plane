@@ -131,20 +131,47 @@ export const servicesRouter = router({
   create: publicProcedure
     .input(
       z.object({
-        serviceLabel: z.string(),
         image: z.string(),
-        port: z.number().default(80),
-        envVars: z.string().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      let envVarsJson: Record<string, string> = {}
-      if (input.envVars) {
-        try {
-          envVarsJson = JSON.parse(input.envVars)
-        } catch (e) {
-          // Ignore parse error, treat as empty
+      /**
+       * Generate a service name from Docker image URL
+       * Handles formats like: ghcr.io/org/app:tag, nginx:latest, docker.io/library/nginx:latest
+       * Extracts the image name (last segment before tag) and sanitizes it
+       */
+      function generateServiceName(imageUrl: string): string {
+        // Remove tag if present (everything after the last colon that's not part of a port)
+        let imageWithoutTag = imageUrl
+        const lastColonIndex = imageUrl.lastIndexOf(":")
+        if (lastColonIndex > 0) {
+          // Check if it's likely a tag (not a port number)
+          const afterColon = imageUrl.substring(lastColonIndex + 1)
+          if (!/^\d+$/.test(afterColon)) {
+            // It's a tag, remove it
+            imageWithoutTag = imageUrl.substring(0, lastColonIndex)
+          }
         }
+
+        // Extract the last segment (image name)
+        // e.g., "ghcr.io/org/app" -> "app", "nginx" -> "nginx"
+        const parts = imageWithoutTag.split("/")
+        const imageName = parts[parts.length - 1]
+
+        // Sanitize: lowercase, alphanumeric + hyphens only
+        const sanitized = imageName
+          .toLowerCase()
+          .replace(/[^a-z0-9-]/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "")
+
+        // Ensure it's not empty and has a reasonable length
+        if (!sanitized || sanitized.length === 0) {
+          return "container"
+        }
+
+        // Limit length to reasonable Railway service name length
+        return sanitized.substring(0, 63)
       }
 
       const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
@@ -156,34 +183,25 @@ export const servicesRouter = router({
         })
       }
 
+      // Generate service name from image URL
+      const serviceName = generateServiceName(input.image)
+
       // Check if service with this name already exists
-      const existing = await ctx.railway.findServiceByName(input.serviceLabel)
+      const existing = await ctx.railway.findServiceByName(serviceName)
       if (existing) {
         throw new TRPCError({
           code: "CONFLICT",
-          message: `Service with name "${input.serviceLabel}" already exists`,
+          message: `Service with name "${serviceName}" already exists`,
         })
       }
 
       // Create Railway service
       const railwayServiceId = await ctx.railway.createService(
-        input.serviceLabel,
+        serviceName,
         projectId,
         input.image,
         railwayEnvId,
       )
-
-      // Set environment variables
-      if (Object.keys(envVarsJson).length > 0) {
-        await ctx.railway.upsertVariables(railwayServiceId, railwayEnvId, envVarsJson)
-      }
-
-      // Set PORT variable if provided
-      if (input.port !== 80) {
-        await ctx.railway.upsertVariables(railwayServiceId, railwayEnvId, {
-          PORT: input.port.toString(),
-        })
-      }
 
       // Invalidate cache
       railwayCache.invalidatePattern(`services:${projectId}`)
@@ -191,10 +209,10 @@ export const servicesRouter = router({
       return {
         id: railwayServiceId,
         railwayServiceId,
-        name: input.serviceLabel,
+        name: serviceName,
         image: input.image,
-        port: input.port,
-        envVars: envVarsJson,
+        port: 80,
+        envVars: {},
       }
     }),
 

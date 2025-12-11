@@ -26,22 +26,11 @@ import {
   FormMessage,
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { trpcReact } from "@/lib/trpc/provider"
 import { toast } from "sonner"
 
 const formSchema = z.object({
-  serviceLabel: z.string().min(2, "Name must be at least 2 characters"),
   image: z.string().min(1, "Docker image is required"),
-  port: z.coerce.number().min(1, "Port must be valid"),
-  envVars: z.string().optional(),
 })
 
 export function CreateServiceDialog() {
@@ -51,10 +40,7 @@ export function CreateServiceDialog() {
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      serviceLabel: "",
       image: "",
-      port: 80,
-      envVars: "",
     },
   })
 
@@ -71,20 +57,8 @@ export function CreateServiceDialog() {
   })
 
   function onSubmit(values: z.infer<typeof formSchema>) {
-    const envJson: Record<string, string> = {}
-    if (values.envVars) {
-      const lines = values.envVars.split("\n")
-      for (const line of lines) {
-        const [key, ...valParts] = line.split("=")
-        if (key && valParts.length > 0) {
-          envJson[key.trim()] = valParts.join("=").trim()
-        }
-      }
-    }
-
     createMutation.mutate({
-      ...values,
-      envVars: JSON.stringify(envJson),
+      image: values.image,
     })
   }
 
@@ -100,25 +74,11 @@ export function CreateServiceDialog() {
         <DialogHeader>
           <DialogTitle>Create Service</DialogTitle>
           <DialogDescription>
-            Define a new service recipe. It will be provisioned on Railway when you start it.
+            Define a new container. It will be provisioned on Railway when you start it.
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <FormField
-              control={form.control}
-              name="serviceLabel"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Name</FormLabel>
-                  <FormControl>
-                    <Input placeholder="My Service" {...field} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
             <FormField
               control={form.control}
               name="image"
@@ -140,43 +100,9 @@ export function CreateServiceDialog() {
               )}
             />
 
-            <FormField
-              control={form.control}
-              name="port"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Port</FormLabel>
-                  <FormControl>
-                    <Input type="number" {...field} />
-                  </FormControl>
-                  <FormDescription>Port the service will listen on (default: 80)</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="envVars"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Environment Variables</FormLabel>
-                  <FormControl>
-                    <Textarea 
-                      placeholder="KEY=VALUE&#10;ANOTHER_KEY=VALUE" 
-                      className="font-mono text-xs"
-                      {...field} 
-                    />
-                  </FormControl>
-                  <FormDescription>One per line using KEY=VALUE.</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
             <DialogFooter>
               <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? "Creating..." : "Create Recipe"}
+                {createMutation.isPending ? "Creating..." : "Create Container"}
               </Button>
             </DialogFooter>
           </form>
