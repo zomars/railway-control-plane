@@ -58,13 +58,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
     },
   })
 
-  const removeMutation = trpcReact.services.remove.useMutation({
-    onSuccess: () => {
-      utils.services.list.invalidate()
-      toast.success(`Deployment removed for ${service.name}`)
-    },
-  })
-
   const deleteMutation = trpcReact.services.delete.useMutation({
     onSuccess: () => {
       utils.services.list.invalidate()
@@ -81,10 +74,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
     stopMutation.mutate({ id: service.id })
   }
 
-  const handleRemove = () => {
-    removeMutation.mutate({ id: service.id })
-  }
-
   const handleDelete = () => {
     deleteMutation.mutate({ id: service.id })
   }
@@ -97,15 +86,12 @@ export function ServiceCard({ service }: ServiceCardProps) {
     service.status === "ORPHANED"
   
   const isProtected = service.isProtected ?? false
-  const canStop = service.status === "ACTIVE" && !isProtected
-  const canRemove = (service.status === "ACTIVE" || service.status === "BOOTING") && !!service.railwayServiceId && !isProtected
+  const canStop = (service.status === "ACTIVE" || service.status === "BOOTING") && !isProtected
   const canDelete = !service.isControlPlane
   
   const isProvisioning = service.status === "PROVISIONING"
   const isBooting = service.status === "BOOTING"
-  const isBusy = isProvisioning || isBooting || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
-  // Allow stopping even when booting, so remove button should not be disabled by isBooting
-  const isRemoveBusy = isProvisioning || startMutation.isPending || stopMutation.isPending || removeMutation.isPending || deleteMutation.isPending
+  const isBusy = isProvisioning || isBooting || startMutation.isPending || stopMutation.isPending || deleteMutation.isPending
 
   // Derived presentation data from live Railway info
   const isControlPlane = service.isControlPlane ?? service.name.toLowerCase().includes("control plane")
@@ -228,23 +214,10 @@ export function ServiceCard({ service }: ServiceCardProps) {
                     variant="outline"
                     className="border-red-900/30 text-red-400 hover:bg-red-950/30 hover:text-red-300 h-9"
                   >
-                    <Square className="h-4 w-4 mr-2 fill-current" />
-                    Stop
-                  </Button>
-               )}
-
-               {canRemove && (
-                  <Button
-                    onClick={handleRemove}
-                    disabled={isRemoveBusy}
-                    size="sm"
-                    variant="ghost"
-                    className="text-zinc-300 hover:text-white hover:bg-white/10 h-9"
-                  >
-                    {removeMutation.isPending ? (
+                    {stopMutation.isPending ? (
                       <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                     ) : (
-                      <Trash2 className="h-4 w-4 mr-2" />
+                      <Square className="h-4 w-4 mr-2 fill-current" />
                     )}
                     Stop
                   </Button>

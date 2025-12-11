@@ -508,28 +508,6 @@ export class RailwayServiceManager {
   }
 
   /**
-   * Remove an active deployment but keep the service shell
-   */
-  async removeDeployment(serviceId: string, deploymentId: string): Promise<void> {
-    console.log(`[v0] Removing deployment ${deploymentId} for service ${serviceId}`)
-    this.preventSuicide(serviceId, "remove")
-
-    const mutation = `
-      mutation DeploymentRemove($id: String!) {
-        deploymentRemove(id: $id)
-      }
-    `
-
-    try {
-      await this.client.request(mutation, { id: deploymentId })
-      console.log(`[v0] Deployment ${deploymentId} removed`)
-    } catch (error) {
-      console.error(`[v0] Failed to remove deployment ${deploymentId}:`, error)
-      throw error
-    }
-  }
-
-  /**
    * Get current deployment status for a service
    */
   async getServiceStatus(serviceId: string): Promise<DeploymentStatus | null> {

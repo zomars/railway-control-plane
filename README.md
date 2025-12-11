@@ -84,6 +84,5 @@ The control plane checks protected service IDs before any stop or delete operati
 - `services.list` - List all services from Railway project
 - `services.create` - Create a new service with Docker image
 - `services.start` - Start a service (deploy container)
-- `services.stop` - Stop a service (remove deployment)
-- `services.remove` - Remove active deployment (keeps service shell)
+- `services.stop` - Stop a service (remove deployment, works for both ACTIVE and BOOTING states)
 - `services.delete` - Delete service entirely from Railway

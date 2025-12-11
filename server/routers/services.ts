@@ -338,15 +338,15 @@ export const servicesRouter = router({
         // Get active deployment
         const serviceStatus = await ctx.railway.getServiceStatus(railwayServiceId)
 
-        if (!serviceStatus || serviceStatus.status !== "SUCCESS") {
+        if (!serviceStatus) {
           operationLocks.release(railwayServiceId, "stop")
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
-            message: "Service is not active",
+            message: "No active deployment found",
           })
         }
 
-        // Remove deployment
+        // Remove deployment (works for both ACTIVE and BOOTING states)
         await ctx.railway.stopService(railwayServiceId, serviceStatus.id)
 
         // Invalidate cache
@@ -357,56 +357,6 @@ export const servicesRouter = router({
         return { success: true }
       } catch (error) {
         operationLocks.release(railwayServiceId, "stop")
-        throw error
-      }
-    }),
-
-  remove: publicProcedure
-    .input(z.object({ id: z.string() }))
-    .mutation(async ({ ctx, input }) => {
-      const railwayServiceId = input.id
-      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
-      const projectId = process.env.RAILWAY_PROJECT_ID || "default"
-
-      // Check lock
-      if (operationLocks.isLocked(railwayServiceId, "remove")) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "Service operation already in progress",
-        })
-      }
-
-      // Acquire lock
-      if (!operationLocks.acquire(railwayServiceId, "remove")) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "Service operation already in progress",
-        })
-      }
-
-      try {
-        // Get active deployment
-        const serviceStatus = await ctx.railway.getServiceStatus(railwayServiceId)
-
-        if (!serviceStatus) {
-          operationLocks.release(railwayServiceId, "remove")
-          throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "No active deployment found",
-          })
-        }
-
-        // Remove deployment
-        await ctx.railway.removeDeployment(railwayServiceId, serviceStatus.id)
-
-        // Invalidate cache
-        railwayCache.invalidatePattern(`service:${railwayServiceId}`)
-        railwayCache.invalidatePattern("services:")
-        railwayCache.invalidatePattern(`variables:${projectId}:${railwayEnvId}`)
-
-        return { success: true }
-      } catch (error) {
-        operationLocks.release(railwayServiceId, "remove")
         throw error
       }
     }),
