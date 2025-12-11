@@ -204,6 +204,7 @@ export const servicesRouter = router({
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const railwayServiceId = input.id
+      const railwayEnvId = process.env.RAILWAY_ENVIRONMENT_ID || "local-env"
       const projectId = process.env.RAILWAY_PROJECT_ID || "default"
 
       // Check lock
@@ -223,7 +224,7 @@ export const servicesRouter = router({
       }
 
       try {
-        await ctx.railway.startService(railwayServiceId)
+        await ctx.railway.startService(railwayServiceId, railwayEnvId)
 
         // Invalidate cache
         railwayCache.invalidatePattern(`service:${railwayServiceId}`)

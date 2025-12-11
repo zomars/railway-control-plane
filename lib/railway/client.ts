@@ -54,14 +54,24 @@ const rateLimiter = new RateLimiter(9) // 9 requests/second to stay under 10/sec
  * Extracts and logs full error details including GraphQL error information
  */
 function handleGraphQLError(error: any): void {
-  const graphqlError = error?.response?.errors?.[0]
-  const message = graphqlError?.message || error?.message || "Unknown error"
-  const traceId = graphqlError?.traceId || graphqlError?.extensions?.traceId
+  const allErrors = error?.response?.errors || []
+  const primaryError = allErrors[0]
+  const message = primaryError?.message || error?.message || "Unknown error"
+  const traceId = primaryError?.traceId || primaryError?.extensions?.traceId
   const statusCode = error?.response?.status || error?.status
   
   // Extract request details
   const requestQuery = error?.request?.query || error?.request?.document
   const requestVariables = error?.request?.variables
+  
+  // Extract mutation/query name from query string for better context
+  let operationName: string | null = null
+  if (requestQuery) {
+    const operationMatch = requestQuery.match(/(?:mutation|query)\s+(\w+)/i)
+    if (operationMatch) {
+      operationName = operationMatch[1]
+    }
+  }
   
   // Extract response headers
   const rawHeaders = error?.response?.headers
@@ -71,28 +81,94 @@ function handleGraphQLError(error: any): void {
         : rawHeaders)
     : null
   
-  // Log full error details for debugging
-  console.error(`[Railway GraphQL Error]:`, {
-    message,
+  // Process all errors with detailed information
+  const processedErrors = allErrors.map((err: any, index: number) => {
+    const errorInfo: any = {
+      index: index + 1,
+      message: err.message || "Unknown error",
+    }
+    
+    // Add path information if available (shows which field/argument caused the error)
+    if (err.path && Array.isArray(err.path) && err.path.length > 0) {
+      errorInfo.path = err.path
+      errorInfo.pathString = err.path.join(" → ")
+    }
+    
+    // Add extensions if available (may contain error codes, validation details)
+    if (err.extensions) {
+      errorInfo.extensions = {}
+      if (err.extensions.code) {
+        errorInfo.extensions.code = err.extensions.code
+      }
+      if (err.extensions.traceId) {
+        errorInfo.extensions.traceId = err.extensions.traceId
+      }
+      // Include all other extension fields
+      const otherExtensions = Object.keys(err.extensions).filter(
+        key => !["code", "traceId"].includes(key)
+      )
+      if (otherExtensions.length > 0) {
+        errorInfo.extensions.other = {}
+        otherExtensions.forEach(key => {
+          errorInfo.extensions.other[key] = err.extensions[key]
+        })
+      }
+    }
+    
+    // Add traceId if present at error level
+    if (err.traceId) {
+      errorInfo.traceId = err.traceId
+    }
+    
+    return errorInfo
+  })
+  
+  // Build comprehensive error log
+  const errorLog: any = {
+    message: allErrors.length > 1 ? `${message} (${allErrors.length} errors)` : message,
     traceId,
     statusCode,
-    graphqlError: graphqlError ? {
-      message: graphqlError.message,
-      traceId: graphqlError.traceId,
-      extensions: graphqlError.extensions,
-      path: graphqlError.path,
-    } : null,
-    response: error?.response ? {
+    operation: operationName || "Unknown",
+    errors: processedErrors.length > 0 ? processedErrors : null,
+  }
+  
+  // Add request information
+  if (requestQuery || requestVariables) {
+    errorLog.request = {}
+    if (requestQuery) {
+      errorLog.request.query = requestQuery.trim()
+    }
+    if (requestVariables) {
+      errorLog.request.variables = requestVariables
+    }
+  }
+  
+  // Add response information
+  if (error?.response) {
+    errorLog.response = {
       status: error.response.status,
       statusText: error.response.statusText,
-      errors: error.response.errors,
       headers: responseHeaders,
-    } : null,
-    request: requestQuery || requestVariables ? {
-      query: requestQuery,
-      variables: requestVariables,
-    } : null,
-  })
+    }
+  }
+  
+  // Log full error details for debugging
+  console.error(`[Railway GraphQL Error]:`, JSON.stringify(errorLog, null, 2))
+  
+  // Also log a concise summary for quick debugging
+  if (processedErrors.length > 0) {
+    const errorSummary = processedErrors.map((err: any) => {
+      const parts = [err.message]
+      if (err.pathString) {
+        parts.push(`at ${err.pathString}`)
+      }
+      if (err.extensions?.code) {
+        parts.push(`[${err.extensions.code}]`)
+      }
+      return parts.join(" ")
+    }).join("; ")
+    console.error(`[Railway GraphQL Error Summary]: ${errorSummary}`)
+  }
 }
 
 export function createRailwayClient() {

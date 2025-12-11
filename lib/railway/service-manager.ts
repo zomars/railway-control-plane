@@ -448,16 +448,16 @@ export class RailwayServiceManager {
   /**
    * Start a service by redeploying it (for existing services)
    */
-  async startService(serviceId: string): Promise<void> {
+  async startService(serviceId: string, environmentId: string): Promise<void> {
     console.log(`[v0] Starting service ${serviceId}`)
 
     const mutation = `
-      mutation ServiceInstanceRedeploy($serviceId: String!) {
-        serviceInstanceRedeploy(serviceId: $serviceId)
+      mutation ServiceInstanceRedeploy($serviceId: String!, $environmentId: String!) {
+        serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId)
       }
     `
 
-    await this.client.request(mutation, { serviceId })
+    await this.client.request(mutation, { serviceId, environmentId })
     console.log(`[v0] Service ${serviceId} redeploy initiated`)
   }
 
