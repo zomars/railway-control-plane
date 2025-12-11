@@ -51,9 +51,6 @@ export function CreateServiceDialog() {
       form.reset()
       toast.success("Service created")
     },
-    onError: (error) => {
-      toast.error(`Failed to create service: ${error.message}`)
-    },
   })
 
   function onSubmit(values: z.infer<typeof formSchema>) {

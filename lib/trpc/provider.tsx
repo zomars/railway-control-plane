@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { httpBatchLink } from "@trpc/client"
 import { createTRPCReact } from "@trpc/react-query"
 import { useState } from "react"
+import { toast } from "sonner"
 import type { AppRouter } from "@/server"
 
 export const trpcReact = createTRPCReact<AppRouter>()
@@ -107,6 +108,10 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
           mutations: {
             // @ts-expect-error - React Query v5 supports returning number from retry for delay, but types may not reflect this
             retry: retryWithBackoff, // Also handle rate limits in mutations with exponential backoff
+            onError: (error: any) => {
+              // Display error toast for all mutation errors
+              toast.error(error?.message || "An error occurred")
+            },
           },
         },
       }),

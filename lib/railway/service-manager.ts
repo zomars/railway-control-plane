@@ -716,9 +716,11 @@ export class RailwayServiceManager {
         `
         
         try {
-          const fallbackResponse = await this.client.request<{
-            service: ServiceInfo & { source: ServiceSource | null }
-          }>(fallbackQuery, { serviceId })
+          const fallbackResponse = await this.withRetry(async () => {
+            return await this.client.request<{
+              service: ServiceInfo & { source: ServiceSource | null }
+            }>(fallbackQuery, { serviceId })
+          })
 
           if (!fallbackResponse.service) {
             return null
@@ -736,21 +738,41 @@ export class RailwayServiceManager {
             source: fallbackResponse.service.source,
           }
         } catch (fallbackError: any) {
-          // Only log non-"not found" errors to reduce noise
-          const isServiceNotFound = this.isServiceNotFoundError(fallbackError)
-          if (!isServiceNotFound) {
-            console.error(`[v0] Failed to get service details for ${serviceId}:`, fallbackError)
+          // Check if service not found - return null for that case
+          if (this.isServiceNotFoundError(fallbackError)) {
+            return null
           }
-          return null
+          
+          // For other errors, throw with user-friendly message
+          let errorMessage = `Failed to fetch service details`
+          
+          // Extract Railway API error message
+          if (fallbackError?.response?.errors?.[0]?.message) {
+            errorMessage = fallbackError.response.errors[0].message
+          } else if (fallbackError?.message) {
+            errorMessage = fallbackError.message
+          }
+          
+          throw new Error(errorMessage)
         }
       }
       
-      // Only log non-"not found" errors to reduce noise
-      const isServiceNotFound = this.isServiceNotFoundError(error)
-      if (!isServiceNotFound) {
-        console.error(`[v0] Failed to get service details for ${serviceId}:`, error)
+      // Check if service not found - return null for that case
+      if (this.isServiceNotFoundError(error)) {
+        return null
       }
-      return null
+      
+      // For other errors, throw with user-friendly message
+      let errorMessage = `Failed to fetch service details`
+      
+      // Extract Railway API error message
+      if (error?.response?.errors?.[0]?.message) {
+        errorMessage = error.response.errors[0].message
+      } else if (error?.message) {
+        errorMessage = error.message
+      }
+      
+      throw new Error(errorMessage)
     }
   }
 

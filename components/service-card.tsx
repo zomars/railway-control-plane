@@ -49,18 +49,12 @@ export function ServiceCard({ service }: ServiceCardProps) {
       utils.services.list.invalidate()
       toast.success(`Starting ${service.name}`)
     },
-    onError: (error) => {
-      toast.error(error.message)
-    },
   })
 
   const stopMutation = trpcReact.services.stop.useMutation({
     onSuccess: () => {
       utils.services.list.invalidate()
       toast.success(`Stopped ${service.name}`)
-    },
-    onError: (error) => {
-      toast.error(error.message)
     },
   })
 
@@ -69,9 +63,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
       utils.services.list.invalidate()
       toast.success(`Deployment removed for ${service.name}`)
     },
-    onError: (error) => {
-      toast.error(error.message)
-    },
   })
 
   const deleteMutation = trpcReact.services.delete.useMutation({
@@ -79,9 +70,6 @@ export function ServiceCard({ service }: ServiceCardProps) {
       utils.services.list.invalidate()
       toast.success(`Service ${service.name} deleted`)
       setShowDeleteDialog(false)
-    },
-    onError: (error) => {
-      toast.error(error.message)
     },
   })
 
