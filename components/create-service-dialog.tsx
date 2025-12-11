@@ -47,7 +47,7 @@ export function CreateServiceDialog() {
   const createMutation = trpcReact.services.create.useMutation({
     onSuccess: async () => {
       // Await invalidate() to ensure refetch is triggered
-      await utils.services.list.invalidate(undefined, { refetchType: 'active' })
+      await utils.services.list.invalidate(undefined, { refetchType: "active" })
       setOpen(false)
       form.reset()
       toast.success("Service created")
@@ -72,7 +72,8 @@ export function CreateServiceDialog() {
         <DialogHeader>
           <DialogTitle>Create Service</DialogTitle>
           <DialogDescription>
-            Define a new container. It will be provisioned on Railway when you start it.
+            Define a new container. It will be provisioned on Railway when you
+            start it.
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
@@ -84,14 +85,13 @@ export function CreateServiceDialog() {
                 <FormItem>
                   <FormLabel>Docker image or registry URL</FormLabel>
                   <FormControl>
-                    <Input
-                      placeholder="ghcr.io/org/app:tag"
-                      {...field}
-                    />
+                    <Input placeholder="ghcr.io/org/app:tag" {...field} />
                   </FormControl>
                   <FormDescription>
-                    Full image references work (e.g. ghcr.io/org/app:tag or nginx:latest). 
-                    Ensure the image exists in the registry and is publicly accessible, or configure registry credentials in Railway.
+                    Full image references work (e.g. ghcr.io/org/app:tag or
+                    nginx:latest). Ensure the image exists in the registry and
+                    is publicly accessible, or configure registry credentials in
+                    Railway.
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

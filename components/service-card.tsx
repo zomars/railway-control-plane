@@ -1,11 +1,26 @@
 "use client"
 
 import { useState } from "react"
-import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Play, Square, Lock, Loader2, Shield, Cpu, Box, Trash2 } from "lucide-react"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import {
+  Play,
+  Square,
+  Lock,
+  Loader2,
+  Shield,
+  Cpu,
+  Box,
+  Trash2,
+} from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useServiceMutations } from "@/hooks/use-service-mutations"
 
@@ -28,42 +43,79 @@ interface ServiceCardProps {
   }
 }
 
-const statusConfig: Record<string, { label: string; color: string; icon?: any }> = {
-  STOPPED: { label: "STOPPED", color: "bg-zinc-800 text-zinc-400 border-zinc-700" },
-  PROVISIONING: { label: "PROVISIONING", color: "bg-blue-500/10 text-blue-400 border-blue-500/20" },
-  BOOTING: { label: "BOOTING", color: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20" },
-  ACTIVE: { label: "ACTIVE", color: "bg-green-500/10 text-green-400 border-green-500/20" },
-  COMPLETED: { label: "COMPLETED", color: "bg-green-500/10 text-green-400 border-green-500/20" },
-  STOPPING: { label: "STOPPING", color: "bg-red-500/10 text-red-400 border-red-500/20" },
-  ERROR: { label: "ERROR", color: "bg-red-900/20 text-red-400 border-red-900/30" },
-  ORPHANED: { label: "ORPHANED", color: "bg-orange-900/20 text-orange-400 border-orange-900/30" },
+const statusConfig: Record<
+  string,
+  { label: string; color: string; icon?: any }
+> = {
+  STOPPED: {
+    label: "STOPPED",
+    color: "bg-zinc-800 text-zinc-400 border-zinc-700",
+  },
+  PROVISIONING: {
+    label: "PROVISIONING",
+    color: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+  },
+  BOOTING: {
+    label: "BOOTING",
+    color: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
+  },
+  ACTIVE: {
+    label: "ACTIVE",
+    color: "bg-green-500/10 text-green-400 border-green-500/20",
+  },
+  COMPLETED: {
+    label: "COMPLETED",
+    color: "bg-green-500/10 text-green-400 border-green-500/20",
+  },
+  STOPPING: {
+    label: "STOPPING",
+    color: "bg-red-500/10 text-red-400 border-red-500/20",
+  },
+  ERROR: {
+    label: "ERROR",
+    color: "bg-red-900/20 text-red-400 border-red-900/30",
+  },
+  ORPHANED: {
+    label: "ORPHANED",
+    color: "bg-orange-900/20 text-orange-400 border-orange-900/30",
+  },
 }
 
 export function ServiceCard({ service }: ServiceCardProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
-  
-  const { start: startMutation, stop: stopMutation, delete: deleteMutation } = useServiceMutations(
-    service,
-    () => setShowDeleteDialog(false)
-  )
+
+  const {
+    start: startMutation,
+    stop: stopMutation,
+    delete: deleteMutation,
+  } = useServiceMutations(service, () => setShowDeleteDialog(false))
 
   // Permission Logic
-  const canStart = 
-    service.status === "STOPPED" || 
-    service.status === "ERROR" || 
+  const canStart =
+    service.status === "STOPPED" ||
+    service.status === "ERROR" ||
     service.status === "COMPLETED" ||
     service.status === "ORPHANED"
-  
+
   const isProtected = service.isProtected ?? false
-  const canStop = (service.status === "ACTIVE" || service.status === "BOOTING") && !isProtected
+  const canStop =
+    (service.status === "ACTIVE" || service.status === "BOOTING") &&
+    !isProtected
   const canDelete = !service.isControlPlane
-  
+
   const isProvisioning = service.status === "PROVISIONING"
   const isBooting = service.status === "BOOTING"
-  const isBusy = isProvisioning || isBooting || startMutation.isPending || stopMutation.isPending || deleteMutation.isPending
+  const isBusy =
+    isProvisioning ||
+    isBooting ||
+    startMutation.isPending ||
+    stopMutation.isPending ||
+    deleteMutation.isPending
 
   // Derived presentation data from live Railway info
-  const isControlPlane = service.isControlPlane ?? service.name.toLowerCase().includes("control plane")
+  const isControlPlane =
+    service.isControlPlane ??
+    service.name.toLowerCase().includes("control plane")
 
   const formatDate = (value?: string | null) => {
     if (!value) return "Unknown"
@@ -76,7 +128,7 @@ export function ServiceCard({ service }: ServiceCardProps) {
   const deploymentTimestamp = formatDate(service.lastDeploymentUpdatedAt)
   const deploymentUrl = service.lastDeploymentUrl ?? "Not available"
   const env = service.lastDeploymentEnv ?? "Unknown"
-  
+
   // Icon selection
   const Icon = isControlPlane ? Box : Cpu
 
@@ -90,7 +142,9 @@ export function ServiceCard({ service }: ServiceCardProps) {
           </div>
           <div>
             <div className="flex items-center gap-2 mb-1">
-              <h3 className="font-semibold text-base text-white">{service.name}</h3>
+              <h3 className="font-semibold text-base text-white">
+                {service.name}
+              </h3>
               {isControlPlane && (
                 <span className="bg-[#2e1065] text-[#a78bfa] text-[10px] font-bold px-1.5 py-0.5 rounded border border-[#5b21b6] tracking-wider uppercase">
                   Control Plane
@@ -102,7 +156,10 @@ export function ServiceCard({ service }: ServiceCardProps) {
               {service.lastDeploymentUrl && (
                 <>
                   <span className="text-zinc-600">•</span>
-                  <span className="truncate max-w-[200px]" title={service.lastDeploymentUrl}>
+                  <span
+                    className="truncate max-w-[200px]"
+                    title={service.lastDeploymentUrl}
+                  >
                     {service.lastDeploymentUrl}
                   </span>
                 </>
@@ -111,14 +168,19 @@ export function ServiceCard({ service }: ServiceCardProps) {
           </div>
         </div>
 
-        <div className={cn(
-          "px-2.5 py-1 rounded text-xs font-medium border flex items-center gap-1.5 uppercase tracking-wide",
-          statusConfig[service.status]?.color || "bg-zinc-800 text-zinc-400 border-zinc-700"
-        )}>
-          {service.status === "ACTIVE" && <span className="relative flex h-1.5 w-1.5 mr-0.5">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-400"></span>
-          </span>}
+        <div
+          className={cn(
+            "px-2.5 py-1 rounded text-xs font-medium border flex items-center gap-1.5 uppercase tracking-wide",
+            statusConfig[service.status]?.color ||
+              "bg-zinc-800 text-zinc-400 border-zinc-700"
+          )}
+        >
+          {service.status === "ACTIVE" && (
+            <span className="relative flex h-1.5 w-1.5 mr-0.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-green-400"></span>
+            </span>
+          )}
           {service.status}
         </div>
       </div>
@@ -130,11 +192,17 @@ export function ServiceCard({ service }: ServiceCardProps) {
           <div className="text-sm font-semibold text-white flex items-center gap-2">
             <span>{deploymentStatus}</span>
             {deploymentTimestamp !== "Unknown" && (
-              <span className="text-[11px] text-muted-foreground font-mono">• {deploymentTimestamp}</span>
+              <span className="text-[11px] text-muted-foreground font-mono">
+                • {deploymentTimestamp}
+              </span>
             )}
           </div>
-          <div className="text-[11px] text-muted-foreground font-mono truncate">{deploymentUrl}</div>
-          <div className="text-[11px] text-muted-foreground font-mono">Env: {env}</div>
+          <div className="text-[11px] text-muted-foreground font-mono truncate">
+            {deploymentUrl}
+          </div>
+          <div className="text-[11px] text-muted-foreground font-mono">
+            Env: {env}
+          </div>
         </div>
       </div>
 
@@ -143,69 +211,72 @@ export function ServiceCard({ service }: ServiceCardProps) {
         <div className="flex items-center gap-2">
           {!service.image ? null : (
             <div className="text-xs text-muted-foreground">
-              Image: <span className="font-mono text-white/80">{service.image ?? "n/a"}</span>
+              Image:{" "}
+              <span className="font-mono text-white/80">
+                {service.image ?? "n/a"}
+              </span>
             </div>
           )}
         </div>
 
         <div className="flex gap-2">
-           {canStart && (
-             <Button
-                onClick={() => startMutation.mutate()}
-                disabled={isBusy || startMutation.isPending}
-                size="sm"
-                className="bg-white text-black hover:bg-zinc-200 h-9 px-4 font-medium"
-              >
-                {isBusy || startMutation.isPending ? (
+          {canStart && (
+            <Button
+              onClick={() => startMutation.mutate()}
+              disabled={isBusy || startMutation.isPending}
+              size="sm"
+              className="bg-white text-black hover:bg-zinc-200 h-9 px-4 font-medium"
+            >
+              {isBusy || startMutation.isPending ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4 mr-2 fill-current" />
+              )}
+              {service.railwayServiceId ? "Start" : "Provision"}
+            </Button>
+          )}
+
+          {isProtected ? (
+            <Badge
+              variant="outline"
+              className="border-yellow-500/30 text-yellow-400 bg-yellow-500/10 h-9 px-3 flex items-center gap-1.5"
+            >
+              <Shield className="h-4 w-4" />
+              Protected
+            </Badge>
+          ) : (
+            <>
+              {canStop && (
+                <Button
+                  onClick={() => stopMutation.mutate()}
+                  disabled={isBusy}
+                  size="sm"
+                  variant="outline"
+                  className="border-red-900/30 text-red-400 hover:bg-red-950/30 hover:text-red-300 h-9"
+                >
+                  {stopMutation.isPending ? (
                     <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                    <Play className="h-4 w-4 mr-2 fill-current" />
-                )}
-                {service.railwayServiceId ? "Start" : "Provision"}
-              </Button>
-           )}
+                  ) : (
+                    <Square className="h-4 w-4 mr-2 fill-current" />
+                  )}
+                  Stop
+                </Button>
+              )}
+            </>
+          )}
 
-           {isProtected ? (
-              <Badge
-                variant="outline"
-                className="border-yellow-500/30 text-yellow-400 bg-yellow-500/10 h-9 px-3 flex items-center gap-1.5"
-              >
-                <Shield className="h-4 w-4" />
-                Protected
-              </Badge>
-           ) : (
-             <>
-               {canStop && (
-                  <Button
-                    onClick={() => stopMutation.mutate()}
-                    disabled={isBusy}
-                    size="sm"
-                    variant="outline"
-                    className="border-red-900/30 text-red-400 hover:bg-red-950/30 hover:text-red-300 h-9"
-                  >
-                    {stopMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    ) : (
-                      <Square className="h-4 w-4 mr-2 fill-current" />
-                    )}
-                    Stop
-                  </Button>
-               )}
-             </>
-           )}
-
-           {canDelete && (
-              <Button
-                onClick={() => setShowDeleteDialog(true)}
-                disabled={isBusy}
-                size="sm"
-                variant="ghost"
-                className="text-red-400 hover:text-red-300 hover:bg-red-950/30 h-9"
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete
-              </Button>
-           )}
+          {canDelete && (
+            <Button
+              onClick={() => setShowDeleteDialog(true)}
+              disabled={isBusy}
+              size="sm"
+              variant="ghost"
+              className="text-red-400 hover:text-red-300 hover:bg-red-950/30 h-9"
+            >
+              <Trash2 className="h-4 w-4 mr-2" />
+              Delete
+            </Button>
+          )}
         </div>
       </div>
 
@@ -214,8 +285,9 @@ export function ServiceCard({ service }: ServiceCardProps) {
           <DialogHeader>
             <DialogTitle>Delete Service</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete <strong>{service.name}</strong>? This action cannot be undone.
-              The service will be removed from Railway.
+              Are you sure you want to delete <strong>{service.name}</strong>?
+              This action cannot be undone. The service will be removed from
+              Railway.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

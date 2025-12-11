@@ -1,12 +1,6 @@
 import type { GraphQLClient } from "graphql-request"
 import { createRailwayClient } from "./client"
 
-interface DeploymentStatus {
-  id: string
-  status: string
-  serviceId: string
-}
-
 interface ServiceInfo {
   id: string
   name: string
@@ -26,11 +20,6 @@ interface ServiceInfo {
       }
     }>
   }
-}
-
-interface ServiceVariable {
-  name: string
-  value: string
 }
 
 interface ServiceSource {
