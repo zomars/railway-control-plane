@@ -1,7 +1,6 @@
 "use client"
 
-import { useRef, useEffect } from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useRef } from "react"
 import { trpcReact } from "@/lib/trpc/provider"
 import { toast } from "sonner"
 
@@ -16,7 +15,6 @@ interface Service {
  */
 export function useServiceMutations(service: Service, onDeleteSuccess?: () => void) {
   const utils = trpcReact.useUtils()
-  const queryClient = useQueryClient()
   
   // Track optimistic status to merge intelligently on refetches
   const optimisticStatusRef = useRef<{ status: string; shouldKeepOptimistic: (serverStatus: string) => boolean } | null>(null)
@@ -88,48 +86,12 @@ export function useServiceMutations(service: Service, onDeleteSuccess?: () => vo
       }
     },
     onSuccess: async () => {
-      // Invalidate to trigger immediate refetch for fast status updates
-      // The merge logic will preserve optimistic status if server is still stale
+      // Invalidate to trigger immediate refetch
+      // The refetch will complete and update the query data
+      // Merge logic will be applied through the query's data flow
       await utils.services.list.invalidate()
     },
   })
-
-  // Apply merge logic whenever query data is updated
-  // This ensures optimistic updates persist through refetches (from invalidate or polling)
-  useEffect(() => {
-    // Set up a subscription to watch for query updates
-    // The observer is always active to catch refetches triggered by invalidate()
-    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      // Only process successful updates when we have an optimistic status
-      if (
-        event?.type === 'updated' &&
-        event.query.state.status === 'success' &&
-        optimisticStatusRef.current
-      ) {
-        const currentData = utils.services.list.getData()
-        if (currentData) {
-          // Apply merge logic to preserve optimistic status if server is stale
-          const merged = mergeWithOptimistic(currentData)
-          if (!merged) return
-          
-          // Check if merge changed anything for our service
-          const originalService = currentData.find((s) => s.id === service.id)
-          const mergedService = merged.find((s) => s.id === service.id)
-          
-          if (
-            originalService &&
-            mergedService &&
-            mergedService.status !== originalService.status
-          ) {
-            // Update with merged data
-            utils.services.list.setData(undefined, () => merged)
-          }
-        }
-      }
-    })
-
-    return unsubscribe
-  }, [queryClient, utils, service.id])
 
   /**
    * Status transition rules for START operation (optimistic: "BOOTING")
