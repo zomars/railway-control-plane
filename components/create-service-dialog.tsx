@@ -28,6 +28,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { trpcReact } from "@/lib/trpc/provider"
 import { toast } from "sonner"
+import { extractErrorMessage, isImageValidationError } from "@/lib/utils/error-extraction"
 
 const formSchema = z.object({
   image: z.string().min(1, "Docker image is required"),
@@ -42,6 +43,9 @@ export function CreateServiceDialog() {
     defaultValues: {
       image: "",
     },
+    // Prevent form from clearing errors on change
+    criteriaMode: "all",
+    shouldUnregister: false,
   })
 
   const createMutation = trpcReact.services.create.useMutation({
@@ -52,9 +56,47 @@ export function CreateServiceDialog() {
       form.reset()
       toast.success("Service created")
     },
+    onError: (error) => {
+      let errorMessage: string | null = null
+
+      // Try to extract from Zod validation errors first
+      const zodError = (error.data as any)?.zodError
+      if (zodError?.fieldErrors?.image) {
+        const imageError = zodError.fieldErrors.image
+        const firstError = Array.isArray(imageError) ? imageError[0] : imageError
+        errorMessage = extractErrorMessage(firstError)
+      }
+
+      // Fallback to error.message if no Zod error found
+      if (!errorMessage && error.message) {
+        const extracted = extractErrorMessage(error.message)
+        
+        // Only use extracted message if it's an image validation error
+        if (extracted && isImageValidationError(extracted)) {
+          errorMessage = extracted
+        } else if (isImageValidationError(error.message)) {
+          errorMessage = error.message
+        }
+      }
+
+      // Display error on form field or toast
+      if (errorMessage) {
+        form.clearErrors("image")
+        form.setError("image", {
+          type: "server",
+          message: errorMessage.trim(),
+        }, {
+          shouldFocus: false,
+        })
+      } else if (error.message) {
+        toast.error(error.message)
+      }
+    },
   })
 
   function onSubmit(values: z.infer<typeof formSchema>) {
+    // Clear any previous errors before submitting
+    form.clearErrors("image")
     createMutation.mutate({
       image: values.image,
     })

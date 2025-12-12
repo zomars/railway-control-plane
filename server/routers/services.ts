@@ -4,6 +4,166 @@ import { TRPCError } from "@trpc/server"
 import { operationLocks } from "@/lib/railway/locks"
 
 /**
+ * Validate Docker image by checking if it exists in Docker Hub
+ * Supports: docker.io/library/image:tag, docker.io/org/image:tag, image:tag, org/image:tag
+ * For non-Docker Hub registries, returns true (Railway will validate when pulling)
+ * Throws an error with a specific message if validation fails (for debugging)
+ */
+async function validateDockerImage(image: string): Promise<boolean> {
+  if (!image || image.trim().length === 0) {
+    return false
+  }
+  
+  // Parse image reference: [registry/]namespace/image[:tag]
+  const parts = image.split("/")
+  const lastPart = parts[parts.length - 1]
+  
+  if (!lastPart || lastPart.trim().length === 0) {
+    return false
+  }
+  
+  // Extract tag (everything after the last colon)
+  const colonIndex = lastPart.lastIndexOf(":")
+  const imageName = colonIndex > 0 ? lastPart.substring(0, colonIndex) : lastPart
+  const tag = colonIndex > 0 ? lastPart.substring(colonIndex + 1) : "latest"
+  
+  // Determine if this is a Docker Hub image and extract namespace/repository
+  let namespace: string
+  let repository: string
+  let isDockerHub = false
+  
+  if (parts.length === 1) {
+    // Format: "image" or "image:tag" - Docker Hub library image
+    isDockerHub = true
+    namespace = "library"
+    repository = imageName
+  } else if (parts.length === 2) {
+    // Format: "org/image" or "org/image:tag"
+    if (parts[0] === "docker.io" || !parts[0].includes(".")) {
+      // Docker Hub format (explicit or implicit)
+      isDockerHub = true
+      namespace = parts[0] === "docker.io" ? "library" : parts[0]
+      repository = imageName
+    } else {
+      // Other registry (e.g., ghcr.io, quay.io) - can't validate without credentials
+      return true
+    }
+  } else if (parts.length >= 3) {
+    // Format: "registry.io/org/image" or "docker.io/org/image"
+    if (parts[0] === "docker.io" || parts[0] === "registry-1.docker.io") {
+      isDockerHub = true
+      namespace = parts[1]
+      repository = imageName
+    } else {
+      // Other registry - can't validate without credentials
+      return true
+    }
+  } else {
+    return false
+  }
+  
+  // For Docker Hub images, check if they exist via Registry API v2
+  if (isDockerHub) {
+    try {
+      // Docker Hub requires authentication even for public images
+      // First, get a token from the auth service
+      const scope = `repository:${namespace}/${repository}:pull`
+      const authUrl = `https://auth.docker.io/token?service=registry.docker.io&scope=${encodeURIComponent(scope)}`
+      
+      // Add Docker Hub authentication if credentials are provided
+      const dockerHubUsername = process.env.DOCKER_HUB_USERNAME
+      const dockerHubToken = process.env.DOCKER_HUB_TOKEN
+      
+      const authHeaders: HeadersInit = {
+        "User-Agent": "Railway-Control-Plane/1.0",
+      }
+      
+      if (dockerHubUsername && dockerHubToken) {
+        // Use Basic Auth with username and Personal Access Token
+        const auth = Buffer.from(`${dockerHubUsername}:${dockerHubToken}`).toString("base64")
+        authHeaders["Authorization"] = `Basic ${auth}`
+      }
+      
+      // Get authentication token
+      const authResponse = await fetch(authUrl, {
+        method: "GET",
+        headers: authHeaders,
+      })
+      
+      if (!authResponse.ok) {
+        const errorText = await authResponse.text().catch(() => "Unknown error")
+        throw new Error(
+          `Failed to authenticate with Docker Hub (status ${authResponse.status}): ${errorText}. ` +
+          `Image: ${image}, Auth URL: ${authUrl}`
+        )
+      }
+      
+      const authData = await authResponse.json() as { token?: string }
+      const token = authData.token
+      
+      if (!token) {
+        throw new Error(
+          `Docker Hub auth service did not return a token. ` +
+          `Image: ${image}, Auth URL: ${authUrl}, Response: ${JSON.stringify(authData)}`
+        )
+      }
+      
+      // Use Docker Registry API v2 to check if image manifest exists
+      // Format: https://registry-1.docker.io/v2/{namespace}/{repository}/manifests/{tag}
+      const apiUrl = `https://registry-1.docker.io/v2/${namespace}/${repository}/manifests/${tag}`
+      
+      // Prepare headers with Bearer token
+      const headers: HeadersInit = {
+        "User-Agent": "Railway-Control-Plane/1.0",
+        "Accept": "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json",
+        "Authorization": `Bearer ${token}`,
+      }
+      
+      const response = await fetch(apiUrl, {
+        method: "HEAD",
+        headers,
+      })
+      
+      // 200 = exists, 401/403 = exists but requires auth (still valid), 404 = doesn't exist
+      if (response.status === 404) {
+        throw new Error(
+          `Docker image not found (404). ` +
+          `Image: ${image}, Namespace: ${namespace}, Repository: ${repository}, Tag: ${tag}, ` +
+          `Manifest URL: ${apiUrl}`
+        )
+      }
+      
+      // 200, 401, 403 all indicate the image exists (401/403 just means auth required)
+      if (response.status === 200 || response.status === 401 || response.status === 403) {
+        return true
+      }
+      
+      // Unexpected status code
+      const responseText = await response.text().catch(() => "Unknown error")
+      throw new Error(
+        `Unexpected response from Docker Registry API (status ${response.status}): ${responseText}. ` +
+        `Image: ${image}, Manifest URL: ${apiUrl}`
+      )
+    } catch (error) {
+      // Re-throw with context if it's already our error
+      if (error instanceof Error && (error.message.includes("Docker") || error.message.includes("image"))) {
+        throw error
+      }
+      
+      // Wrap other errors (network, etc.) with context
+      const errorMessage = error instanceof Error ? error.message : String(error)
+      throw new Error(
+        `Failed to validate Docker image "${image}": ${errorMessage}. ` +
+        `This may be a network error or Docker Hub API issue.`
+      )
+    }
+  }
+  
+  // For non-Docker Hub registries, return true (Railway will validate when pulling)
+  return true
+}
+
+/**
  * Get protected service IDs from environment variables
  * Supports RAILWAY_PROTECTED_SERVICE_IDS (comma-separated)
  */
@@ -112,7 +272,28 @@ export const servicesRouter = router({
   create: publicProcedure
     .input(
       z.object({
-        image: z.string(),
+        image: z
+          .string()
+          .min(1, "Docker image is required")
+          .superRefine(async (val, ctx) => {
+            // Check if image exists in Docker Hub
+            try {
+              const exists = await validateDockerImage(val)
+              if (!exists) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  message: "Docker image not found. Please verify the image exists in the registry and is accessible.",
+                })
+              }
+            } catch (error) {
+              // Use the specific error message from validation for better debugging
+              const errorMessage = error instanceof Error ? error.message : String(error)
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: errorMessage,
+              })
+            }
+          }),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -164,7 +345,7 @@ export const servicesRouter = router({
         })
       }
 
-      // Generate service name from image URL
+      // Generate service name from image URL (input.image is already validated by Zod)
       const serviceName = generateServiceName(input.image)
 
       // Check if service with this name already exists
@@ -176,11 +357,60 @@ export const servicesRouter = router({
         })
       }
 
+      /**
+       * Normalize image reference for Railway API
+       * Railway requires fully qualified image names for single-part Docker Hub images
+       * Converts "busybox" -> "docker.io/library/busybox:latest"
+       * Converts "busybox:latest" -> "docker.io/library/busybox:latest"
+       * Other formats are preserved as-is
+       */
+      function normalizeImageForRailway(image: string): string {
+        const parts = image.split("/")
+        const hasTag = image.includes(":")
+        
+        // Extract tag if present
+        let tag = "latest"
+        let imageWithoutTag = image
+        if (hasTag) {
+          const lastColonIndex = image.lastIndexOf(":")
+          const afterColon = image.substring(lastColonIndex + 1)
+          // Only treat as tag if it's not a port number
+          if (!/^\d+$/.test(afterColon)) {
+            tag = afterColon
+            imageWithoutTag = image.substring(0, lastColonIndex)
+          }
+        }
+        
+        // For single-part images (e.g., "busybox"), convert to full Docker Hub format
+        // Railway's API requires fully qualified names for library images
+        if (parts.length === 1) {
+          return `docker.io/library/${imageWithoutTag}:${tag}`
+        }
+        
+        // For two-part images without registry (e.g., "org/image"), assume Docker Hub
+        if (parts.length === 2 && !parts[0].includes(".")) {
+          return `docker.io/${imageWithoutTag}:${tag}`
+        }
+        
+        // For images that already have a registry, just ensure tag is present
+        if (!hasTag) {
+          const lastPart = parts[parts.length - 1]
+          parts[parts.length - 1] = `${lastPart}:${tag}`
+          return parts.join("/")
+        }
+        
+        // Already has tag and registry, return as-is
+        return image
+      }
+
+      // Normalize image reference before sending to Railway
+      const normalizedImage = normalizeImageForRailway(input.image)
+
       // Create Railway service
       const railwayServiceId = await ctx.railway.createService(
         serviceName,
         projectId,
-        input.image,
+        normalizedImage,
         railwayEnvId,
       )
 
@@ -188,7 +418,7 @@ export const servicesRouter = router({
         id: railwayServiceId,
         railwayServiceId,
         name: serviceName,
-        image: input.image,
+        image: normalizedImage, // Return normalized image (what was actually sent to Railway)
         port: 80,
         envVars: {},
       }

@@ -23,11 +23,13 @@ A production-grade control plane for managing Railway services with Docker conta
 ## Setup
 
 1. Install dependencies:
+
 ```bash
 npm install
 ```
 
 2. Set up environment variables:
+
 ```bash
 cp .env.example .env
 ```
@@ -35,12 +37,13 @@ cp .env.example .env
 Fill in your Railway credentials.
 
 3. Run development server:
+
 ```bash
 npm run dev
 ```
 
 4. Services are automatically discovered from Railway:
-The app queries Railway API on startup and displays all services in your project.
+   The app queries Railway API on startup and displays all services in your project.
 
 ## Environment Variables
 
@@ -48,6 +51,10 @@ The app queries Railway API on startup and displays all services in your project
 - `RAILWAY_PROJECT_ID`: Your Railway project ID
 - `RAILWAY_ENVIRONMENT_ID`: (Optional) Target environment ID, defaults to "local-env"
 - `RAILWAY_PROTECTED_SERVICE_IDS`: Comma-separated list of service IDs to protect from stop/delete operations (for suicide prevention)
+- `DOCKER_HUB_USERNAME`: (Optional) Docker Hub username for authenticated API requests
+- `DOCKER_HUB_TOKEN`: (Optional) Docker Hub Personal Access Token (PAT) for authenticated API requests
+
+**Note**: Docker Hub credentials are optional. If not provided, the system will attempt to validate images without authentication. Providing credentials increases rate limits and allows checking private images.
 
 ## Architecture
 
@@ -68,6 +75,7 @@ STOPPED → BOOTING → ACTIVE
 ### Docker Container Deployment
 
 Services are deployed from Docker container images:
+
 - Create service shell in Railway
 - Connect Docker image source (supports public and private registries)
 - Set environment variables

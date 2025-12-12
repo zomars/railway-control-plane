@@ -15,6 +15,7 @@ import {
 
 import { cn } from "@/lib/utils"
 import { Label } from "@/components/ui/label"
+import { extractErrorMessage } from "@/lib/utils/error-extraction"
 
 const Form = FormProvider
 
@@ -137,7 +138,12 @@ function FormDescription({ className, ...props }: React.ComponentProps<"p">) {
 
 function FormMessage({ className, ...props }: React.ComponentProps<"p">) {
   const { error, formMessageId } = useFormField()
-  const body = error ? String(error?.message ?? "") : props.children
+  
+  const rawBody = error 
+    ? String(error?.message ?? "") 
+    : (typeof props.children === "string" ? props.children : null)
+  
+  const body = rawBody ? extractErrorMessage(rawBody) || rawBody : null
 
   if (!body) {
     return null

@@ -247,13 +247,18 @@ export class RailwayServiceManager {
   /**
    * Create a new service in the project
    */
-  async createService(name: string, projectId = this.projectId, image?: string, environmentId?: string): Promise<string> {
-    console.log(`[v0] Creating service ${name}${image ? ` with image ${image}` : ''}`)
+  async createService(name: string, projectId = this.projectId, image: string, environmentId?: string): Promise<string> {
+    console.log(`[v0] Creating service ${name} with image ${image}`)
     
-    // Always create service without source first
-    const input: { projectId: string; name: string } = {
+    // Build input with required source field for image
+    // Note: Image validation is now handled at the Zod schema level
+    // ServiceSourceInput has image: String and repo: String fields (no type field)
+    const input: { projectId: string; name: string; source: { image: string } } = {
       projectId,
       name,
+      source: {
+        image,
+      },
     }
 
     const mutation = `
@@ -263,48 +268,43 @@ export class RailwayServiceManager {
         }
       }
     `
-    const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
-      input,
-    })
-    const serviceId = response.serviceCreate.id
-    console.log(`[v0] Created service ${name} (ID: ${serviceId})`)
+    
+    try {
+      const response = await this.client.request<{ serviceCreate: { id: string } }>(mutation, {
+        input,
+      })
+      const serviceId = response.serviceCreate.id
+      console.log(`[v0] Created service ${name} (ID: ${serviceId}) with image ${image}`)
 
-    // If image is provided and environmentId is available, connect the image source
-    if (image && environmentId) {
-      // Add a delay to allow Railway to fully initialize the service
-      // This helps avoid race conditions where the service isn't ready for image connection
-      await new Promise((resolve) => setTimeout(resolve, 1500))
+      // Note: Source is now set during creation in a single mutation, so no post-creation validation needed
+      // Railway's GraphQL schema doesn't support querying the source field on Service type anyway
+
+      return serviceId
+    } catch (error: any) {
+      // Extract all error messages from Railway API response
+      const allErrors = this.extractAllRailwayErrors(error)
+      const errorMessage = allErrors.length > 1 
+        ? `${allErrors[0]} (${allErrors.length} total errors: ${allErrors.slice(1).join(", ")})`
+        : allErrors[0]
       
-      try {
-        await this.connectImageSource(serviceId, image, environmentId)
-        console.log(`[v0] Connected image ${image} to service ${name}`)
-        
-        // Validate that the image was actually connected
-        await this.validateImageConnection(serviceId, image, environmentId)
-        console.log(`[v0] Image connection validated for service ${name}`)
-      } catch (connectError: any) {
-        // If image connection or validation fails, fail the entire create operation
-        // This prevents creating services in a broken state
-        console.error(`[v0] Failed to connect or validate image for service ${name}:`, connectError)
-        
-        // Attempt to clean up the service to avoid orphaned services
-        try {
-          await this.deleteService(serviceId)
-          console.log(`[v0] Cleaned up service ${name} after image connection failure`)
-        } catch (cleanupError: any) {
-          console.warn(`[v0] Failed to cleanup service ${name} after image connection failure:`, cleanupError)
-          // Continue to throw the original error even if cleanup fails
-        }
-        
-        // Re-throw with a clear error message
-        throw new Error(
-          `Failed to create service "${name}" with image "${image}". ` +
-          `Image connection failed: ${connectError.message || connectError}`
-        )
+      const errorStr = JSON.stringify(error).toLowerCase()
+      
+      // Check for common image-related errors and provide user-friendly messages
+      if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
+        throw new Error(`Image "${image}" not found. Please verify the image exists in the registry and is accessible. ${errorMessage}`)
       }
+      if (errorStr.includes("unauthorized") || errorStr.includes("authentication")) {
+        throw new Error(`Authentication failed for image "${image}". The image may be private and require registry credentials. ${errorMessage}`)
+      }
+      if (errorStr.includes("invalid") || errorStr.includes("malformed") || errorStr.includes("problem processing")) {
+        throw new Error(`Invalid image reference "${image}". Please check the format (e.g., "nginx:latest" or "ghcr.io/org/app:tag"). ${errorMessage}`)
+      }
+      
+      // Re-throw with enhanced error message
+      throw new Error(
+        `Failed to create service "${name}" with image "${image}". ${errorMessage}`
+      )
     }
-
-    return serviceId
   }
 
   /**
@@ -339,21 +339,35 @@ export class RailwayServiceManager {
 
   /**
    * Extract all error messages from Railway API error response
+   * Includes error codes, paths, and extensions for better context
    */
   private extractAllRailwayErrors(error: any): string[] {
     const errors: string[] = []
     
     if (error?.response?.errors && Array.isArray(error.response.errors)) {
       for (const err of error.response.errors) {
+        const parts: string[] = []
+        
+        // Add error message
         if (err?.message) {
-          errors.push(err.message)
+          parts.push(err.message)
         }
-        // Also check for path information which can provide context
+        
+        // Add path information if available (shows which field/argument caused the error)
         if (err?.path && Array.isArray(err.path) && err.path.length > 0) {
           const pathStr = err.path.join(" → ")
-          if (!errors.some(e => e.includes(pathStr))) {
-            errors.push(`${err.message} (at ${pathStr})`)
-          }
+          parts.push(`(at ${pathStr})`)
+        }
+        
+        // Add error code from extensions if available
+        if (err?.extensions?.code) {
+          parts.push(`[${err.extensions.code}]`)
+        }
+        
+        // Combine all parts into a single error string
+        const errorStr = parts.join(" ")
+        if (errorStr.trim().length > 0 && !errors.includes(errorStr)) {
+          errors.push(errorStr)
         }
       }
     }
