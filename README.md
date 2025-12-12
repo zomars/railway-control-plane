@@ -1,16 +1,16 @@
 # Railway Control Plane
 
-A production-grade control plane for managing Railway services with Docker container deployment and lifecycle management.
+A control plane for managing Railway services with Docker container deployment and lifecycle management.
 
 ## Features
 
 - **Service Discovery**: Auto-sync all services from your Railway project
 - **Docker Deployment**: Deploy services from Docker container images
 - **Lifecycle Management**: Start and stop services on-demand
-- **FSM-Based Orchestration**: Strict state transitions (STOPPED → BOOTING → ACTIVE)
+- **State Mapping**: Maps Railway deployment statuses to simplified states (STOPPED, BOOTING, ACTIVE, ERROR, etc.)
 - **Suicide Prevention**: Multi-layer protection against stopping the control plane itself
 - **Type-Safe API**: tRPC with end-to-end TypeScript safety
-- **Optimistic Locking**: Prevent concurrent modifications
+- **Operation Locks**: Prevents concurrent operations on the same service
 
 ## Tech Stack
 
@@ -18,14 +18,14 @@ A production-grade control plane for managing Railway services with Docker conta
 - **API**: tRPC for type-safe procedures
 - **State**: TanStack Query for client-side caching
 - **Railway**: GraphQL API integration
-- **Caching**: In-memory cache for performance (stateless architecture)
+- **Architecture**: Stateless design - Railway API is the single source of truth
 
 ## Setup
 
 1. Install dependencies:
 
 ```bash
-npm install
+pnpm install
 ```
 
 2. Set up environment variables:
@@ -39,7 +39,7 @@ Fill in your Railway credentials.
 3. Run development server:
 
 ```bash
-npm run dev
+pnpm run dev
 ```
 
 4. Services are automatically discovered from Railway:
@@ -51,6 +51,7 @@ npm run dev
 - `RAILWAY_PROJECT_ID`: Your Railway project ID
 - `RAILWAY_ENVIRONMENT_ID`: (Optional) Target environment ID, defaults to "local-env"
 - `RAILWAY_PROTECTED_SERVICE_IDS`: Comma-separated list of service IDs to protect from stop/delete operations (for suicide prevention)
+- `CONTROL_PLANE_PASSWORD`: Password required for authentication/login
 - `DOCKER_HUB_USERNAME`: (Optional) Docker Hub username for authenticated API requests
 - `DOCKER_HUB_TOKEN`: (Optional) Docker Hub Personal Access Token (PAT) for authenticated API requests
 
@@ -62,15 +63,17 @@ npm run dev
 
 The control plane is **stateless** - it does not use a database. Railway API is the single source of truth for all service information. Services are discovered and managed directly through Railway's GraphQL API.
 
-### Finite State Machine
+### State Mapping
 
-```
-STOPPED → BOOTING → ACTIVE
-   ↑         ↓        ↓
-   └────── ERROR ←────┘
-            ↓
-         STOPPED
-```
+Service states are derived from Railway deployment statuses, not enforced by the control plane. The system maps Railway's deployment status to simplified states:
+
+- **STOPPED**: No active deployment or deployment status is `REMOVED`
+- **BOOTING**: Deployment status is `BUILDING`, `DEPLOYING`, or `INITIALIZING`
+- **ACTIVE**: Deployment status is `SUCCESS`
+- **ERROR**: Deployment status is `FAILED` or `CRASHED`
+- **COMPLETED**: Deployment status is `COMPLETED` or `FINISHED` (for jobs)
+
+States are read directly from Railway API responses and displayed as-is.
 
 ### Docker Container Deployment
 
