@@ -11,10 +11,19 @@ export default function HomePage() {
   const router = useRouter()
   
   // Polling optimized for Hobby plan limits (1,000/hour, 10/second)
-  // 30 second interval = 120 requests/hour per user (well under 1,000/hour limit)
+  // Conditional polling: 5s when services are transitioning (BOOTING/STOPPING), 30s otherwise
+  // Fast polling: 5s = 720 requests/hour per user (well under 1,000/hour limit)
+  // Normal polling: 30s = 120 requests/hour per user (well under 1,000/hour limit)
   const { data: services, isLoading } = trpcReact.services.list.useQuery(undefined, {
-    refetchInterval: 30000, // Poll every 30 seconds (120 requests/hour per user)
     placeholderData: (previousData) => previousData, // Keep previous data visible during refetch
+    refetchInterval: (query) => {
+      // Check if any services are transitioning
+      const data = query.state.data
+      const hasTransitioningServices = data?.some(
+        (s) => s.status === "BOOTING" || s.status === "STOPPING"
+      )
+      return hasTransitioningServices ? 5000 : 30000
+    },
   })
 
   const handleLogout = async () => {

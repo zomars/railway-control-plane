@@ -49,32 +49,7 @@ export function CreateServiceDialog() {
   })
 
   const createMutation = trpcReact.services.create.useMutation({
-    onSuccess: async (data) => {
-      // Optimistically add the new service to the list immediately
-      utils.services.list.setData(undefined, (old) => {
-        if (!old) return old
-        const railwayEnvId = old[0]?.railwayEnvId || "local-env"
-        const newService = {
-          id: data.id,
-          name: data.name,
-          image: data.image,
-          railwayServiceId: data.railwayServiceId,
-          railwayEnvId,
-          status: "STOPPED",
-          isControlPlane: false,
-          isProtected: false,
-          lastDeploymentStatus: null,
-          lastDeploymentId: null,
-          lastDeploymentUpdatedAt: null,
-          lastDeploymentUrl: null,
-          lastDeploymentEnv: null,
-          remoteCreatedAt: null,
-          remoteUpdatedAt: null,
-          projectContext: null,
-        }
-        return [...old, newService].sort((a, b) => a.name.localeCompare(b.name))
-      })
-      
+    onSuccess: async () => {
       // Invalidate and refetch to get real data from Railway
       await utils.services.list.invalidate()
       await utils.services.list.refetch()

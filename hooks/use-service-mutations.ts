@@ -10,78 +10,32 @@ interface Service {
 }
 
 /**
- * Custom hook that encapsulates service mutation logic with optimistic updates
+ * Custom hook that encapsulates service mutation logic
  */
 export function useServiceMutations(service: Service, onDeleteSuccess?: () => void) {
   const utils = trpcReact.useUtils()
 
-  /**
-   * Creates optimistic update handlers for status-changing mutations
-   */
-  const createOptimisticStatusUpdate = (optimisticStatus: string) => ({
-    onMutate: async () => {
-      // Cancel outgoing refetches to avoid overwriting optimistic update
-      await utils.services.list.cancel()
-
-      // Snapshot previous value for rollback
-      const previous = utils.services.list.getData()
-
-      // Optimistically update status
-      utils.services.list.setData(undefined, (old) => {
-        if (!old) return old
-        return old.map((svc) =>
-          svc.id === service.id ? { ...svc, status: optimisticStatus } : svc
-        )
-      })
-
-      return { previous }
-    },
-    onError: (err: unknown, variables: unknown, context: { previous?: ReturnType<typeof utils.services.list.getData> } | undefined) => {
-      // Rollback optimistic update on error
-      if (context?.previous) {
-        utils.services.list.setData(undefined, context.previous)
-      }
-    },
+  const startMutation = trpcReact.services.start.useMutation({
     onSuccess: async () => {
-      // Invalidate to trigger immediate refetch
+      // Invalidate and refetch to get updated status
       await utils.services.list.invalidate(undefined, { refetchType: 'active' })
       await utils.services.list.refetch()
-      toast.success(`${optimisticStatus} ${service.name}`)
+      toast.success(`Started ${service.name}`)
     },
-  })
-
-  const startMutation = trpcReact.services.start.useMutation({
-    ...createOptimisticStatusUpdate("BOOTING"),
   })
 
   const stopMutation = trpcReact.services.stop.useMutation({
-    ...createOptimisticStatusUpdate("STOPPING"),
+    onSuccess: async () => {
+      // Invalidate and refetch to get updated status
+      await utils.services.list.invalidate(undefined, { refetchType: 'active' })
+      await utils.services.list.refetch()
+      toast.success(`Stopped ${service.name}`)
+    },
   })
 
   const deleteMutation = trpcReact.services.delete.useMutation({
-    onMutate: async () => {
-      // Cancel outgoing refetches to avoid overwriting optimistic update
-      await utils.services.list.cancel()
-
-      // Snapshot previous value for rollback
-      const previous = utils.services.list.getData()
-
-      // Optimistically remove the service from the list
-      utils.services.list.setData(undefined, (old) => {
-        if (!old) return old
-        return old.filter((svc) => svc.id !== service.id)
-      })
-
-      return { previous }
-    },
-    onError: (err: unknown, variables: unknown, context: { previous?: ReturnType<typeof utils.services.list.getData> } | undefined) => {
-      // Rollback optimistic update on error
-      if (context?.previous) {
-        utils.services.list.setData(undefined, context.previous)
-      }
-    },
     onSuccess: async () => {
-      // Invalidate to trigger immediate refetch
+      // Invalidate and refetch to remove deleted service
       await utils.services.list.invalidate(undefined, { refetchType: 'active' })
       await utils.services.list.refetch()
       toast.success(`Service ${service.name} deleted`)

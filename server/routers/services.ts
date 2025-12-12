@@ -39,13 +39,17 @@ async function validateDockerImage(image: string): Promise<boolean> {
     repository = imageName
   } else if (parts.length === 2) {
     // Format: "org/image" or "org/image:tag"
-    if (parts[0] === "docker.io" || !parts[0].includes(".")) {
+    // Check if first part is a registry (has dot or colon for port) vs Docker Hub namespace
+    const firstPart = parts[0]
+    const hasRegistryIndicator = firstPart.includes(".") || firstPart.includes(":")
+    
+    if (firstPart === "docker.io" || !hasRegistryIndicator) {
       // Docker Hub format (explicit or implicit)
       isDockerHub = true
-      namespace = parts[0] === "docker.io" ? "library" : parts[0]
+      namespace = firstPart === "docker.io" ? "library" : firstPart
       repository = imageName
     } else {
-      // Other registry (e.g., ghcr.io, quay.io) - can't validate without credentials
+      // Other registry (e.g., ghcr.io, quay.io, localhost:5000) - can't validate without credentials
       return true
     }
   } else if (parts.length >= 3) {
@@ -366,18 +370,46 @@ export const servicesRouter = router({
        */
       function normalizeImageForRailway(image: string): string {
         const parts = image.split("/")
-        const hasTag = image.includes(":")
         
         // Extract tag if present
+        // Tags are always after the last slash (in the image name portion)
+        // Ports are only in the registry portion (before the first slash)
         let tag = "latest"
         let imageWithoutTag = image
-        if (hasTag) {
+        let tagWasExtracted = false
+        
+        if (parts.length > 1) {
+          // Has registry: check if colon is in registry (port) or image (tag)
+          const registryPart = parts[0]
+          const imagePart = parts.slice(1).join("/")
+          
+          if (registryPart.includes(":")) {
+            // Colon in registry = port, not tag
+            // Check if image part has a tag
+            const imageColonIndex = imagePart.lastIndexOf(":")
+            if (imageColonIndex > 0) {
+              tag = imagePart.substring(imageColonIndex + 1)
+              const imageNameOnly = imagePart.substring(0, imageColonIndex)
+              imageWithoutTag = `${registryPart}/${imageNameOnly}`
+              tagWasExtracted = true
+            }
+            // else: no tag found, imageWithoutTag stays as original image
+          } else {
+            // No port in registry, colon must be a tag
+            const lastColonIndex = image.lastIndexOf(":")
+            if (lastColonIndex > 0) {
+              tag = image.substring(lastColonIndex + 1)
+              imageWithoutTag = image.substring(0, lastColonIndex)
+              tagWasExtracted = true
+            }
+          }
+        } else {
+          // Single part (no registry): colon is always a tag
           const lastColonIndex = image.lastIndexOf(":")
-          const afterColon = image.substring(lastColonIndex + 1)
-          // Only treat as tag if it's not a port number
-          if (!/^\d+$/.test(afterColon)) {
-            tag = afterColon
+          if (lastColonIndex > 0) {
+            tag = image.substring(lastColonIndex + 1)
             imageWithoutTag = image.substring(0, lastColonIndex)
+            tagWasExtracted = true
           }
         }
         
@@ -387,20 +419,27 @@ export const servicesRouter = router({
           return `docker.io/library/${imageWithoutTag}:${tag}`
         }
         
+        // Recalculate parts from imageWithoutTag to check registry properly
+        const partsWithoutTag = imageWithoutTag.split("/")
+        
         // For two-part images without registry (e.g., "org/image"), assume Docker Hub
-        if (parts.length === 2 && !parts[0].includes(".")) {
+        // Check for registry indicators: dots (domain) or colons (port)
+        const firstPart = partsWithoutTag[0]
+        const hasRegistryIndicator = firstPart.includes(".") || firstPart.includes(":")
+        if (partsWithoutTag.length === 2 && !hasRegistryIndicator) {
           return `docker.io/${imageWithoutTag}:${tag}`
         }
         
-        // For images that already have a registry, just ensure tag is present
-        if (!hasTag) {
-          const lastPart = parts[parts.length - 1]
-          parts[parts.length - 1] = `${lastPart}:${tag}`
-          return parts.join("/")
+        // For images that already have a registry, ensure tag is present
+        if (!tagWasExtracted) {
+          // No tag was present, add the default tag
+          const lastPart = partsWithoutTag[partsWithoutTag.length - 1]
+          partsWithoutTag[partsWithoutTag.length - 1] = `${lastPart}:${tag}`
+          return partsWithoutTag.join("/")
         }
         
-        // Already has tag and registry, return as-is
-        return image
+        // Already has tag and registry, return normalized form
+        return `${imageWithoutTag}:${tag}`
       }
 
       // Normalize image reference before sending to Railway
