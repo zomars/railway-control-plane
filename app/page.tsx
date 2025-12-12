@@ -14,6 +14,7 @@ export default function HomePage() {
   // 30 second interval = 120 requests/hour per user (well under 1,000/hour limit)
   const { data: services, isLoading } = trpcReact.services.list.useQuery(undefined, {
     refetchInterval: 30000, // Poll every 30 seconds (120 requests/hour per user)
+    placeholderData: (previousData) => previousData, // Keep previous data visible during refetch
   })
 
   const handleLogout = async () => {
