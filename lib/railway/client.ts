@@ -1,5 +1,6 @@
 import { GraphQLClient } from "graphql-request"
 import type { RequestDocument, RequestOptions } from "graphql-request"
+import { getGraphQLErrors, getErrorMessage, getErrorStatus, getErrorHeaders, hasRequest, hasResponse } from "@/lib/types/errors"
 
 /**
  * Simple rate limiter to prevent exceeding Hobby plan limits (10 requests/second)
@@ -50,19 +51,54 @@ class RateLimiter {
 const rateLimiter = new RateLimiter(9) // 9 requests/second to stay under 10/second limit
 
 /**
+ * Type guard to check if value is a GraphQL error object
+ */
+function isGraphQLError(err: unknown): err is { message?: unknown; path?: unknown; extensions?: unknown; traceId?: unknown } {
+  return typeof err === "object" && err !== null
+}
+
+/**
  * Global error handler for Railway GraphQL API errors
  * Extracts and logs full error details including GraphQL error information
  */
-function handleGraphQLError(error: any): void {
-  const allErrors = error?.response?.errors || []
+function handleGraphQLError(error: unknown): void {
+  const allErrors = getGraphQLErrors(error)
   const primaryError = allErrors[0]
-  const message = primaryError?.message || error?.message || "Unknown error"
-  const traceId = primaryError?.traceId || primaryError?.extensions?.traceId
-  const statusCode = error?.response?.status || error?.status
+  
+  let message = "Unknown error"
+  if (isGraphQLError(primaryError) && typeof primaryError.message === "string") {
+    message = primaryError.message
+  } else {
+    message = getErrorMessage(error)
+  }
+  
+  let traceId: string | undefined
+  if (isGraphQLError(primaryError)) {
+    if (typeof primaryError.traceId === "string") {
+      traceId = primaryError.traceId
+    } else if (
+      typeof primaryError.extensions === "object" &&
+      primaryError.extensions !== null &&
+      "traceId" in primaryError.extensions &&
+      typeof primaryError.extensions.traceId === "string"
+    ) {
+      traceId = primaryError.extensions.traceId
+    }
+  }
+  
+  const statusCode = getErrorStatus(error)
   
   // Extract request details
-  const requestQuery = error?.request?.query || error?.request?.document
-  const requestVariables = error?.request?.variables
+  let requestQuery: string | undefined
+  let requestVariables: unknown
+  if (hasRequest(error)) {
+    if (typeof error.request?.query === "string") {
+      requestQuery = error.request.query
+    } else if (typeof error.request?.document === "string") {
+      requestQuery = error.request.document
+    }
+    requestVariables = error.request?.variables
+  }
   
   // Extract mutation/query name from query string for better context
   let operationName: string | null = null
@@ -74,7 +110,7 @@ function handleGraphQLError(error: any): void {
   }
   
   // Extract response headers
-  const rawHeaders = error?.response?.headers
+  const rawHeaders = getErrorHeaders(error)
   const responseHeaders = rawHeaders
     ? (rawHeaders instanceof Headers
         ? Object.fromEntries(rawHeaders.entries())
@@ -82,41 +118,50 @@ function handleGraphQLError(error: any): void {
     : null
   
   // Process all errors with detailed information
-  const processedErrors = allErrors.map((err: any, index: number) => {
-    const errorInfo: any = {
+  const processedErrors = allErrors.map((err, index) => {
+    const errorInfo: {
+      index: number
+      message: string
+      path?: unknown[]
+      pathString?: string
+      extensions?: { code?: unknown; traceId?: unknown; other?: Record<string, unknown> }
+      traceId?: string
+    } = {
       index: index + 1,
-      message: err.message || "Unknown error",
+      message: isGraphQLError(err) && typeof err.message === "string" ? err.message : "Unknown error",
     }
     
     // Add path information if available (shows which field/argument caused the error)
-    if (err.path && Array.isArray(err.path) && err.path.length > 0) {
+    if (isGraphQLError(err) && Array.isArray(err.path) && err.path.length > 0) {
       errorInfo.path = err.path
       errorInfo.pathString = err.path.join(" → ")
     }
     
     // Add extensions if available (may contain error codes, validation details)
-    if (err.extensions) {
-      errorInfo.extensions = {}
-      if (err.extensions.code) {
-        errorInfo.extensions.code = err.extensions.code
+    if (isGraphQLError(err) && typeof err.extensions === "object" && err.extensions !== null) {
+      const extensions = err.extensions
+      const extensionsObj: { code?: unknown; traceId?: string; other?: Record<string, unknown> } = {}
+      if ("code" in extensions) {
+        extensionsObj.code = extensions.code
       }
-      if (err.extensions.traceId) {
-        errorInfo.extensions.traceId = err.extensions.traceId
+      if ("traceId" in extensions && typeof extensions.traceId === "string") {
+        extensionsObj.traceId = extensions.traceId
       }
       // Include all other extension fields
-      const otherExtensions = Object.keys(err.extensions).filter(
-        key => !["code", "traceId"].includes(key)
+      const extensionEntries = Object.entries(extensions).filter(
+        ([key]) => !["code", "traceId"].includes(key)
       )
-      if (otherExtensions.length > 0) {
-        errorInfo.extensions.other = {}
-        otherExtensions.forEach(key => {
-          errorInfo.extensions.other[key] = err.extensions[key]
-        })
+      if (extensionEntries.length > 0) {
+        extensionsObj.other = {}
+        for (const [key, value] of extensionEntries) {
+          extensionsObj.other[key] = value
+        }
       }
+      errorInfo.extensions = extensionsObj
     }
     
     // Add traceId if present at error level
-    if (err.traceId) {
+    if (isGraphQLError(err) && typeof err.traceId === "string") {
       errorInfo.traceId = err.traceId
     }
     
@@ -124,32 +169,21 @@ function handleGraphQLError(error: any): void {
   })
   
   // Build comprehensive error log
-  const errorLog: any = {
+  const errorLog = {
     message: allErrors.length > 1 ? `${message} (${allErrors.length} errors)` : message,
     traceId,
     statusCode,
     operation: operationName || "Unknown",
     errors: processedErrors.length > 0 ? processedErrors : null,
-  }
-  
-  // Add request information
-  if (requestQuery || requestVariables) {
-    errorLog.request = {}
-    if (requestQuery) {
-      errorLog.request.query = requestQuery.trim()
-    }
-    if (requestVariables) {
-      errorLog.request.variables = requestVariables
-    }
-  }
-  
-  // Add response information
-  if (error?.response) {
-    errorLog.response = {
-      status: error.response.status,
-      statusText: error.response.statusText,
+    request: requestQuery || requestVariables ? {
+      ...(requestQuery ? { query: requestQuery.trim() } : {}),
+      ...(requestVariables ? { variables: requestVariables } : {}),
+    } : undefined,
+    response: hasResponse(error) && error.response && typeof error.response === "object" && "status" in error.response ? {
+      status: "status" in error.response ? error.response.status : undefined,
+      statusText: "statusText" in error.response ? error.response.statusText : undefined,
       headers: responseHeaders,
-    }
+    } : undefined,
   }
   
   // Log full error details for debugging
@@ -157,7 +191,7 @@ function handleGraphQLError(error: any): void {
   
   // Also log a concise summary for quick debugging
   if (processedErrors.length > 0) {
-    const errorSummary = processedErrors.map((err: any) => {
+    const errorSummary = processedErrors.map((err) => {
       const parts = [err.message]
       if (err.pathString) {
         parts.push(`at ${err.pathString}`)
@@ -189,37 +223,56 @@ export function createRailwayClient() {
   // This preserves TypeScript types while adding rate limiting
   const originalRequest = client.request.bind(client)
   
+  /**
+   * Type guard to check if value is RequestOptions
+   */
+  function isRequestOptions(value: unknown): value is RequestOptions<object, unknown> {
+    return typeof value === "object" && value !== null && "document" in value
+  }
+
+  /**
+   * Type guard to check if value is a plain object record
+   */
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+  }
+
   // Create a proxy that intercepts request calls
   const proxiedClient = new Proxy(client, {
     get(target, prop) {
       if (prop === "request") {
         // Return a rate-limited version of request with global error handling
-        return async function<T = any, V = any>(
-          documentOrOptions: any,
-          ...args: any[]
-        ): Promise<T> {
+        // Let TypeScript infer the return type from the original request method
+        return async function(
+          documentOrOptions: unknown,
+          ...args: unknown[]
+        ) {
           await rateLimiter.acquire()
           try {
             // Handle both overloads: (document, ...args) and (options)
-            // Check if documentOrOptions is an object before using 'in' operator
-            const isObject = documentOrOptions !== null && typeof documentOrOptions === "object"
-            const isOptionsFormat = isObject && "document" in documentOrOptions
-            
-            if (isOptionsFormat) {
+            if (isRequestOptions(documentOrOptions)) {
               // Options object format
               return await originalRequest(documentOrOptions)
             } else {
               // Document + variables format (string or other)
               // Handle variables and optional headers
+              // TypeScript can't narrow RequestDocument from unknown, but we know it's not RequestOptions
               if (args.length === 0) {
-                return await originalRequest(documentOrOptions)
+                return await originalRequest(documentOrOptions as RequestDocument)
               } else if (args.length === 1) {
-                return await originalRequest(documentOrOptions, args[0])
+                const variables = isRecord(args[0]) ? args[0] : {}
+                return await originalRequest(documentOrOptions as RequestDocument, variables)
               } else {
-                return await originalRequest(documentOrOptions, args[0], args[1])
+                const variables = isRecord(args[0]) ? args[0] : {}
+                // HeadersInit is a union type that includes Headers, string[][], and Record<string, string>
+                // We can't narrow it further, but we know args[1] should be HeadersInit at runtime
+                if (typeof args[1] === "object" || typeof args[1] === "undefined") {
+                  return await originalRequest(documentOrOptions as RequestDocument, variables, args[1] as HeadersInit)
+                }
+                return await originalRequest(documentOrOptions as RequestDocument, variables)
               }
             }
-          } catch (error) {
+          } catch (error: unknown) {
             // Global error handler logs all GraphQL errors with full details
             handleGraphQLError(error)
             // Re-throw so callers can still handle errors if needed

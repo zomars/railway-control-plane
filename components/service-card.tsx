@@ -45,7 +45,7 @@ interface ServiceCardProps {
 
 const statusConfig: Record<
   string,
-  { label: string; color: string; icon?: any }
+  { label: string; color: string; icon?: typeof Box }
 > = {
   STOPPED: {
     label: "STOPPED",

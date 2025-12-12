@@ -13,7 +13,7 @@ type Context = Awaited<ReturnType<typeof createContext>>
  * Recursively removes stack traces from error data to prevent them
  * from being sent to the browser. Stack traces should only appear in server logs.
  */
-function removeStackTraces(obj: any): any {
+function removeStackTraces(obj: unknown): unknown {
   if (obj === null || obj === undefined) {
     return obj
   }
@@ -23,7 +23,7 @@ function removeStackTraces(obj: any): any {
   }
 
   if (typeof obj === "object") {
-    const sanitized: any = {}
+    const sanitized: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(obj)) {
       // Skip stack properties
       if (key === "stack") {

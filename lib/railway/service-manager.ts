@@ -1,5 +1,6 @@
 import type { GraphQLClient } from "graphql-request"
 import { createRailwayClient } from "./client"
+import { getGraphQLErrors, getErrorMessage, getErrorStatus, getErrorHeaders } from "@/lib/types/errors"
 
 interface ServiceInfo {
   id: string
@@ -90,13 +91,11 @@ export class RailwayServiceManager {
    * Extract headers from error object (handles various formats from graphql-request)
    * Returns a normalized object with lowercase keys for case-insensitive lookup
    */
-  private extractHeaders(error: any): Record<string, any> {
-    const rawHeaders = 
-      error?.response?.headers || 
-      error?.headers || 
-      error?.response?.rawHeaders
+  private extractHeaders(error: unknown): Record<string, unknown> {
+    const rawHeaders = getErrorHeaders(error) || 
+      (typeof error === "object" && error !== null && "headers" in error ? error.headers : null)
     
-    const headers: Record<string, any> = {}
+    const headers: Record<string, unknown> = {}
     
     if (!rawHeaders) return headers
     
@@ -110,15 +109,18 @@ export class RailwayServiceManager {
       for (let i = 0; i < rawHeaders.length; i += 2) {
         const key = rawHeaders[i]
         const value = rawHeaders[i + 1]
-        if (key) headers[key.toLowerCase()] = value
+        if (key && typeof key === "string") {
+          headers[key.toLowerCase()] = value
+        }
       }
-    } else if (typeof rawHeaders === "object" && rawHeaders !== null) {
+    } else if (typeof rawHeaders === "object" && rawHeaders !== null && !Array.isArray(rawHeaders) && !(rawHeaders instanceof Headers)) {
       // Plain object - normalize keys to lowercase for case-insensitive lookup
       // Note: typeof null === "object" in JavaScript, so we need explicit null check
       try {
-        Object.keys(rawHeaders).forEach(key => {
-          headers[key.toLowerCase()] = rawHeaders[key]
-        })
+        const entries = Object.entries(rawHeaders)
+        for (const [key, value] of entries) {
+          headers[key.toLowerCase()] = value
+        }
       } catch (e) {
         // If Object.keys fails (e.g., rawHeaders is a DOM Document or other non-plain object),
         // just return empty headers object
@@ -132,7 +134,7 @@ export class RailwayServiceManager {
   /**
    * Get a header value (case-insensitive)
    */
-  private getHeader(headers: Record<string, any>, name: string): any {
+  private getHeader(headers: Record<string, unknown>, name: string): unknown {
     const lowerName = name.toLowerCase()
     return headers[lowerName]
   }
@@ -140,20 +142,33 @@ export class RailwayServiceManager {
   /**
    * Check if an error is a rate limit error (429)
    */
-  private isRateLimitError(error: any): boolean {
+  private isRateLimitError(error: unknown): boolean {
     if (!error) return false
     
     // Check status code
-    const status = error?.response?.status || error?.status || error?.code
+    const status = getErrorStatus(error)
     if (status === 429) return true
     
     // Check error message
-    const message = String(error?.message || "").toLowerCase()
+    const message = getErrorMessage(error).toLowerCase()
     if (message.includes("429") || message.includes("rate limit")) return true
     
     // Check GraphQL error code
-    const errorCode = error?.response?.errors?.[0]?.extensions?.code
-    if (errorCode === 429) return true
+    const errors = getGraphQLErrors(error)
+    if (errors.length > 0) {
+      const firstError = errors[0]
+      if (
+        typeof firstError === "object" &&
+        firstError !== null &&
+        "extensions" in firstError &&
+        typeof firstError.extensions === "object" &&
+        firstError.extensions !== null &&
+        "code" in firstError.extensions &&
+        firstError.extensions.code === 429
+      ) {
+        return true
+      }
+    }
     
     return false
   }
@@ -166,12 +181,12 @@ export class RailwayServiceManager {
     maxRetries: number = 3,
     baseDelay: number = 2000,
   ): Promise<T> {
-    let lastError: any
+    let lastError: unknown
     
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         return await operation()
-      } catch (error: any) {
+      } catch (error: unknown) {
         lastError = error
         
         // Only retry on rate limit errors
@@ -188,9 +203,9 @@ export class RailwayServiceManager {
         
         // Check for Retry-After header (Railway API provides this in seconds)
         const retryAfter = this.getHeader(headers, "retry-after")
-        if (retryAfter) {
+        if (retryAfter !== undefined && retryAfter !== null) {
           // Retry-After is in seconds (number or string)
-          const retrySeconds = typeof retryAfter === "string" ? parseInt(retryAfter, 10) : retryAfter
+          const retrySeconds = typeof retryAfter === "string" ? parseInt(retryAfter, 10) : typeof retryAfter === "number" ? retryAfter : NaN
           if (!isNaN(retrySeconds) && retrySeconds > 0) {
             delay = retrySeconds * 1000 // Convert to milliseconds
             rateLimitDetails += ` | Retry-After: ${retrySeconds}s`
@@ -200,17 +215,17 @@ export class RailwayServiceManager {
         // Check for X-RateLimit-* headers (Railway API provides these)
         const rateLimitInfo: string[] = []
         const rateLimitLimit = this.getHeader(headers, "x-ratelimit-limit")
-        if (rateLimitLimit) {
-          rateLimitInfo.push(`Limit: ${rateLimitLimit}`)
+        if (rateLimitLimit !== undefined && rateLimitLimit !== null) {
+          rateLimitInfo.push(`Limit: ${String(rateLimitLimit)}`)
         }
         const rateLimitRemaining = this.getHeader(headers, "x-ratelimit-remaining")
-        if (rateLimitRemaining !== undefined) {
-          rateLimitInfo.push(`Remaining: ${rateLimitRemaining}`)
+        if (rateLimitRemaining !== undefined && rateLimitRemaining !== null) {
+          rateLimitInfo.push(`Remaining: ${String(rateLimitRemaining)}`)
         }
         const rateLimitReset = this.getHeader(headers, "x-ratelimit-reset")
-        if (rateLimitReset) {
+        if (rateLimitReset !== undefined && rateLimitReset !== null) {
           // X-RateLimit-Reset is a UNIX timestamp in seconds
-          const resetTimestamp = typeof rateLimitReset === "string" ? parseInt(rateLimitReset, 10) : rateLimitReset
+          const resetTimestamp = typeof rateLimitReset === "string" ? parseInt(rateLimitReset, 10) : typeof rateLimitReset === "number" ? rateLimitReset : NaN
           if (!isNaN(resetTimestamp)) {
             const resetDate = new Date(resetTimestamp * 1000) // Convert seconds to milliseconds
             const now = Date.now()
@@ -224,8 +239,12 @@ export class RailwayServiceManager {
         }
         
         // Extract Railway API error message
-        if (error?.response?.errors?.[0]?.message) {
-          rateLimitDetails += ` | Error: ${error.response.errors[0].message}`
+        const errors = getGraphQLErrors(error)
+        if (errors.length > 0) {
+          const firstError = errors[0]
+          if (typeof firstError === "object" && firstError !== null && "message" in firstError && typeof firstError.message === "string") {
+            rateLimitDetails += ` | Error: ${firstError.message}`
+          }
         }
         
         // Log all headers for debugging (if in development)
@@ -280,14 +299,19 @@ export class RailwayServiceManager {
       // Railway's GraphQL schema doesn't support querying the source field on Service type anyway
 
       return serviceId
-    } catch (error: any) {
+    } catch (error: unknown) {
       // Extract all error messages from Railway API response
       const allErrors = this.extractAllRailwayErrors(error)
       const errorMessage = allErrors.length > 1 
         ? `${allErrors[0]} (${allErrors.length} total errors: ${allErrors.slice(1).join(", ")})`
         : allErrors[0]
       
-      const errorStr = JSON.stringify(error).toLowerCase()
+      let errorStr = ""
+      try {
+        errorStr = JSON.stringify(error).toLowerCase()
+      } catch {
+        errorStr = String(error).toLowerCase()
+      }
       
       // Check for common image-related errors and provide user-friendly messages
       if (errorStr.includes("not found") || errorStr.includes("does not exist") || errorStr.includes("image not found")) {
@@ -312,26 +336,34 @@ export class RailwayServiceManager {
    * Extract all error messages from Railway API error response
    * Includes error codes, paths, and extensions for better context
    */
-  private extractAllRailwayErrors(error: any): string[] {
+  private extractAllRailwayErrors(error: unknown): string[] {
     const errors: string[] = []
     
-    if (error?.response?.errors && Array.isArray(error.response.errors)) {
-      for (const err of error.response.errors) {
+    const graphQLErrors = getGraphQLErrors(error)
+    if (graphQLErrors.length > 0) {
+      for (const err of graphQLErrors) {
         const parts: string[] = []
         
         // Add error message
-        if (err?.message) {
+        if (typeof err === "object" && err !== null && "message" in err && typeof err.message === "string") {
           parts.push(err.message)
         }
         
         // Add path information if available (shows which field/argument caused the error)
-        if (err?.path && Array.isArray(err.path) && err.path.length > 0) {
+        if (typeof err === "object" && err !== null && "path" in err && Array.isArray(err.path) && err.path.length > 0) {
           const pathStr = err.path.join(" → ")
           parts.push(`(at ${pathStr})`)
         }
         
         // Add error code from extensions if available
-        if (err?.extensions?.code) {
+        if (
+          typeof err === "object" &&
+          err !== null &&
+          "extensions" in err &&
+          typeof err.extensions === "object" &&
+          err.extensions !== null &&
+          "code" in err.extensions
+        ) {
           parts.push(`[${err.extensions.code}]`)
         }
         
@@ -344,8 +376,11 @@ export class RailwayServiceManager {
     }
     
     // If no errors found in response, try to extract from top-level message
-    if (errors.length === 0 && error?.message) {
-      errors.push(error.message)
+    if (errors.length === 0) {
+      const message = getErrorMessage(error)
+      if (message !== "Unknown error") {
+        errors.push(message)
+      }
     }
     
     return errors.length > 0 ? errors : ["Unknown error"]
@@ -392,13 +427,18 @@ export class RailwayServiceManager {
   /**
    * Check if an error indicates the service was not found
    */
-  private isServiceNotFoundError(error: any): boolean {
+  private isServiceNotFoundError(error: unknown): boolean {
     if (!error) return false
     
     // Check for common "not found" indicators in Railway API errors
-    const errorStr = JSON.stringify(error).toLowerCase()
-    const errorMessage = error?.message?.toLowerCase() || ""
-    const responseErrors = error?.response?.errors || []
+    let errorStr = ""
+    try {
+      errorStr = JSON.stringify(error).toLowerCase()
+    } catch {
+      errorStr = String(error).toLowerCase()
+    }
+    
+    const errorMessage = getErrorMessage(error).toLowerCase()
     
     // Check error message
     if (errorMessage.includes("not found") || 
@@ -408,8 +448,12 @@ export class RailwayServiceManager {
     }
     
     // Check response errors
-    for (const err of responseErrors) {
-      const errMsg = (err?.message || "").toLowerCase()
+    const graphQLErrors = getGraphQLErrors(error)
+    for (const err of graphQLErrors) {
+      let errMsg = ""
+      if (typeof err === "object" && err !== null && "message" in err) {
+        errMsg = String(err.message).toLowerCase()
+      }
       if (errMsg.includes("not found") || 
           errMsg.includes("does not exist") ||
           errMsg.includes("service not found")) {
@@ -418,7 +462,18 @@ export class RailwayServiceManager {
     }
     
     // Check if service is null in response (service was deleted)
-    if (error?.response?.data?.service === null) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "response" in error &&
+      typeof error.response === "object" &&
+      error.response !== null &&
+      "data" in error.response &&
+      typeof error.response.data === "object" &&
+      error.response.data !== null &&
+      "service" in error.response.data &&
+      error.response.data.service === null
+    ) {
       return true
     }
     
@@ -482,7 +537,7 @@ export class RailwayServiceManager {
         },
         source: serviceResponse.service.source,
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (this.isServiceNotFoundError(error)) {
         return null
       }

@@ -62,11 +62,16 @@ export function CreateServiceDialog() {
       let errorMessage: string | null = null
 
       // Try to extract from Zod validation errors first
-      const zodError = (error.data as any)?.zodError
-      if (zodError?.fieldErrors?.image) {
-        const imageError = zodError.fieldErrors.image
-        const firstError = Array.isArray(imageError) ? imageError[0] : imageError
-        errorMessage = extractErrorMessage(firstError)
+      if (error.data && typeof error.data === "object" && "zodError" in error.data) {
+        const zodError = error.data.zodError
+        if (zodError && typeof zodError === "object" && "fieldErrors" in zodError) {
+          const fieldErrors = zodError.fieldErrors
+          if (fieldErrors && typeof fieldErrors === "object" && "image" in fieldErrors) {
+            const imageError = fieldErrors.image
+            const firstError = Array.isArray(imageError) ? imageError[0] : imageError
+            errorMessage = extractErrorMessage(firstError)
+          }
+        }
       }
 
       // Fallback to error.message if no Zod error found

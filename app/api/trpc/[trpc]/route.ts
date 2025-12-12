@@ -1,5 +1,6 @@
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch"
 import { appRouter, createContext } from "@/server"
+import { getGraphQLErrors, getErrorHeaders } from "@/lib/types/errors"
 
 const handler = (req: Request) =>
   fetchRequestHandler({
@@ -29,9 +30,6 @@ const handler = (req: Request) =>
     onError: ({ path, error }) => {
         // Log full error details including stack traces to server console
         // Stack traces are stripped from client responses via errorFormatter
-        // Cast to any to access data property which exists at runtime but may not be in types
-        const errorWithData = error as any
-        
         let errorDetails = error.message
         
         // Include stack trace if available (this is what we want in logs)
@@ -40,35 +38,59 @@ const handler = (req: Request) =>
         }
         
         // Try to extract Railway API error message from nested structures
-        const cause = error.cause as any
-        if (cause) {
+        const cause = error.cause
+        if (cause && typeof cause === "object") {
           // GraphQL errors from graphql-request often have response.errors
-          if (cause.response?.errors?.[0]?.message) {
-            errorDetails += ` | Railway API: ${cause.response.errors[0].message}`
+          const errors = getGraphQLErrors(cause)
+          if (errors.length > 0) {
+            const firstError = errors[0]
+            if (typeof firstError === "object" && firstError !== null && "message" in firstError && typeof firstError.message === "string") {
+              errorDetails += ` | Railway API: ${firstError.message}`
+            }
           }
+          
           // Check for rate limit headers
-          if (cause.response?.headers?.["retry-after"]) {
-            errorDetails += ` | Retry-After: ${cause.response.headers["retry-after"]}`
+          const headers = getErrorHeaders(cause)
+          if (headers && typeof headers === "object" && !(headers instanceof Headers)) {
+            const retryAfter = "retry-after" in headers ? headers["retry-after"] : undefined
+            if (retryAfter !== undefined) {
+              errorDetails += ` | Retry-After: ${String(retryAfter)}`
+            }
+          } else if (headers instanceof Headers) {
+            const retryAfter = headers.get("retry-after")
+            if (retryAfter) {
+              errorDetails += ` | Retry-After: ${retryAfter}`
+            }
           }
+          
           // Check for any other error messages in the response
-          if (cause.response?.data) {
-            const dataStr = JSON.stringify(cause.response.data)
-            if (dataStr && dataStr !== "{}" && !dataStr.includes(error.message)) {
-              errorDetails += ` | Response: ${dataStr}`
+          if ("response" in cause && typeof cause.response === "object" && cause.response !== null && "data" in cause.response) {
+            const responseData = cause.response.data
+            try {
+              const dataStr = JSON.stringify(responseData)
+              if (dataStr && dataStr !== "{}" && !dataStr.includes(error.message)) {
+                errorDetails += ` | Response: ${dataStr}`
+              }
+            } catch {
+              // Ignore JSON stringify errors
             }
           }
           
           // Include cause stack trace if available
-          if (cause.stack) {
+          if ("stack" in cause && typeof cause.stack === "string") {
             errorDetails += `\nCause stack: ${cause.stack}`
           }
         }
         
         // Also check error.data for tRPC-formatted errors (include full data with stacks for logging)
-        if (errorWithData.data && typeof errorWithData.data === "object") {
-          const dataStr = JSON.stringify(errorWithData.data, null, 2)
-          if (dataStr && dataStr !== "{}" && !dataStr.includes(error.message)) {
-            errorDetails += `\nError data:\n${dataStr}`
+        if ("data" in error && typeof error.data === "object" && error.data !== null) {
+          try {
+            const dataStr = JSON.stringify(error.data, null, 2)
+            if (dataStr && dataStr !== "{}" && !dataStr.includes(error.message)) {
+              errorDetails += `\nError data:\n${dataStr}`
+            }
+          } catch {
+            // Ignore JSON stringify errors
           }
         }
         
